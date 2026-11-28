@@ -17,10 +17,10 @@ DISPLAY_MATH = re.compile(r"(?<!\\)(?:\\\\)*(\$\$)")
 # Shared with wrchk so the two commands agree on what a paragraph, a
 # sentence boundary, and a LaTeX structural macro look like.
 PARAGRAPH_SPLIT = re.compile(r"(\n(?:[ \t]*\n)+)")
-# A sentence ends at a '.', '!' or '?' preceded by 3 characters that are
+# A sentence ends at '.', '.)', '!' or '?' preceded by 3 characters that are
 # not themselves sentence-ending punctuation -- a crude guard against
 # treating "e.g." or "..." as a sentence break.
-SENTENCE_END = r"[^.!?]{3}[.!?]"
+SENTENCE_END = r"[^.!?]{3}(?:\.\)?|[!?])"
 SENTENCE_SPLIT = re.compile("(" + SENTENCE_END + r")[ \n]")
 SENTENCE_BOUNDARY = re.compile("(" + SENTENCE_END + r")([ \n])")
 # A word is a run of non-space characters, except that an attribute block
@@ -985,7 +985,7 @@ def prose_breaks(
     a backslash-space (`\\ `) rather than a plain space -- the standard
     LaTeX/Pandoc way to mark an abbreviation -- is never mistaken for a
     boundary in the first place, since SENTENCE_BOUNDARY requires the
-    character right after the punctuation to be a plain space or
+    character right after the sentence ending to be a plain space or
     newline; no extra escape handling is needed for that case.
     """
     content = protect_image_targets(content)
@@ -1402,6 +1402,7 @@ def markdown_prose_spans(masked_content, wrapnumber):
     )
 
 
+# also used by: line_alignment.align_line_breaks.
 def markdown_wrap_edits(
     content, wrapnumber, punctuation_slop, editable_rows, hard_width_rows,
     *, syntax=None,

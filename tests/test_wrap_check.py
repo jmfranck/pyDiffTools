@@ -766,6 +766,32 @@ def numstat(path):
     return (int(output[0]), int(output[1])) if output else (0, 0)
 
 
+def test_parenthesized_sentence_end_is_shared_across_wrapping_tools(tmp_path):
+    from pydifftools.match_spaces import run
+
+    baseline = "Original prose goes here.\n"
+    source = "(This sentence ends here.) Another starts.\n"
+    expected = "(This sentence ends here.)\nAnother starts.\n"
+    path = committed_source(tmp_path, baseline)
+    reference = tmp_path / "reference.md"
+    reference.write_text(baseline)
+
+    path.write_text(source)
+    with pytest.raises(SystemExit):
+        wrchk(str(path))
+    wr(str(path))
+    assert path.read_text() == expected
+    wrchk(str(path))
+
+    path.write_text(source)
+    run([str(reference), str(path)])
+    assert path.read_text() == expected
+
+    path.write_text(source)
+    autofix_markdown_file(path, git_index=True)
+    assert path.read_text() == expected
+
+
 def test_appended_words_restore_head_lines_and_stay_within_width(tmp_path):
     path = committed_source(tmp_path, HEAD_PARAGRAPH)
     path.write_text(
