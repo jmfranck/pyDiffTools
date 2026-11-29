@@ -49,6 +49,7 @@ from .forward_search import (
 )
 from .source_jump import SourceJumpServer
 from .line_search import extract_source_lines, mark_source_lines
+from .mathjax import local_mathjax, refresh_mathjax
 
 FORWARD_SEARCH_PORT = CPB_FORWARD_SEARCH_PORT
 POLL_INTERVAL_SECONDS = 0.1
@@ -564,19 +565,9 @@ def run_pandoc(
             " pandoc-crossref so the 'pandoc-crossref' executable is available"
             " on your PATH."
         )
-    if os.path.exists("MathJax-3.1.2"):
-        has_local_jax = True
-    else:
-        has_local_jax = False
-        print("you don't have a local copy of mathjax.  You could get it with")
-        print(
-            "wget https://github.com/mathjax/MathJax/archive/"
-            + "refs/tags/3.1.2.zip"
-        )
-        print("and then unzip")
-    # Collect companion files from the markdown file's directory so cpb works
-    # even when started from a different working directory.
+    # Collect companion files next to the source, regardless of cwd.
     source_dir = os.path.dirname(os.path.abspath(filename))
+    _, mathjax_url, mathjax_header = local_mathjax(Path(source_dir))
     with open(filename, encoding="utf-8") as fp:
         source_stat = os.fstat(fp.fileno())
         markdown_text = fp.read()
@@ -910,7 +901,7 @@ def run_pandoc(
         "--filter",
         "pandoc-crossref",
         "--citeproc",
-        "--mathjax",
+        f"--mathjax={mathjax_url}" if mathjax_url else "--mathml",
         "--number-sections",
         "--wrap=none",
         "--toc",
@@ -919,6 +910,8 @@ def run_pandoc(
         html_file,
         filename,
     ]
+    if mathjax_header is not None and mathjax_header.is_file():
+        command.extend(["--include-in-header", str(mathjax_header)])
     before_crossref_args = []
     for filter_path in filters_before_crossref:
         before_crossref_args.extend(["--lua-filter", filter_path])
@@ -1007,15 +1000,6 @@ def run_pandoc(
             )
         text = marked_output.read_text(encoding="utf-8")
     # }}}
-    if has_local_jax:
-        # {{{ for slow internet connection, remove remote files
-        patterns = [
-            r"<script.{0,20}?cdn\.jsdeli.{0,20}?mathjax.{0,60}?script>",
-            r"<script.{0,20}?https...polyfill.{0,60}?script>",
-        ]
-        for j in patterns:
-            text = re.sub(j, "", text, flags=re.DOTALL)
-        # }}}
     if 'id="pydifft-front-matter"' in text:
         tree = html.document_fromstring(text)
         blocks = tree.xpath('//*[@id="pydifft-front-matter"]')
@@ -1067,8 +1051,6 @@ def append_autorefresh(html_file, source_jump_url=None):
     all_data = all_data.replace(
         "</head>",
         """
-    <script id="MathJax-script" async src="MathJax-3.1.2/es5/tex-mml-chtml.js"\
-></script>
     <script>
         var commentBubbleSelector =
             "div.comment-left, div.comment-right, " +
@@ -1284,6 +1266,9 @@ def cpb(
         source_jump_server = SourceJumpServer(source_path, line_only=True)
         source_jump_server.start()
         append_autorefresh(html_file, source_jump_server.url)
+        threading.Thread(
+            target=refresh_mathjax, args=(Path(source_dir),), daemon=True,
+        ).start()
 
         # Selenium is deliberately initialized once, after the first
         # successful build. Nothing in recovery constructs a browser.

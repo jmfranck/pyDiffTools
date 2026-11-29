@@ -2,15 +2,20 @@
 (() => {
   const normalize = text => text.replace(/[ \t\r\n\f]+/g, ' ').replace(/^ /, '');
   const ignored = '.math, math, mjx-container';
-  const entries = [];
-  document.addEventListener('DOMContentLoaded', () => {
+  let entries;
+  function mappedBlocks() {
+    if (entries) return entries;
     const map = document.getElementById('pydifft-line-map');
-    if (!map) return;
+    if (!map || !document.body) return [];
+    const blocks = [];
     for (const [path, source, positions] of JSON.parse(map.textContent)) {
       const block = path.reduce((node, index) => node?.children[index], document.body);
-      if (block) entries.push({block, source, positions});
+      if (block) blocks.push({block, source, positions});
     }
-  });
+    // Deferred scripts can hold DOMContentLoaded after the body is parsed.
+    if (document.readyState !== 'loading') entries = blocks;
+    return blocks;
+  }
 
   let glow;
   function glowAt(block, rect) {
@@ -41,7 +46,7 @@
 
   window.pydifftForwardLine = (source, line) => {
     let best;
-    for (const entry of entries) {
+    for (const entry of mappedBlocks()) {
       if (source !== entry.source || !entry.block.getClientRects().length) continue;
       for (const [offset, number] of entry.positions) {
         const distance = Math.abs(number - line);
@@ -87,7 +92,7 @@
   });
   document.addEventListener('contextmenu', event => {
     hide();
-    const entry = entries.find(({block}) => block.contains(event.target));
+    const entry = mappedBlocks().find(({block}) => block.contains(event.target));
     if (!entry) return;
     const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
     let offset = 0;

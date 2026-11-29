@@ -113,6 +113,16 @@ def test_chrome_search_preserves_copy_and_layout(tmp_path, chrome_driver_path):
         "</head>",
         "<script>window.pydifftSourceJumpEndpoint='/jump';"
         + script + "</script></head>",
+    ).replace(
+        "</body>",
+        """<script>
+        // Exercise the source menu before document parsing completes.
+        const paragraph = document.querySelector('p');
+        window.earlySourceMenu = !paragraph.dispatchEvent(
+            new MouseEvent('contextmenu', {bubbles: true, cancelable: true})
+        );
+        document.querySelector('button')?.remove();
+        </script></body>""",
     ))
     options = webdriver.ChromeOptions()
     options.add_argument("--headless=new")
@@ -128,6 +138,10 @@ def test_chrome_search_preserves_copy_and_layout(tmp_path, chrome_driver_path):
             results = []
             for page in (baseline, mapped):
                 browser.get(page.as_uri())
+                if page == mapped:
+                    assert browser.execute_script(
+                        "return window.earlySourceMenu;"
+                    )
                 bounds = browser.execute_script("""
                     const p = document.querySelector('p');
                     const range = document.createRange();

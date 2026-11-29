@@ -10,14 +10,21 @@ from pathlib import Path
 import pytest
 from selenium import webdriver
 from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.by import By
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 from watchdog.observers.polling import PollingObserver
 
-from pydifftools import command_line, continuous
+from pydifftools import command_line, continuous, source_jump
 from pydifftools.forward_search import (
     bind_forward_search_server,
     send_forward_search,
 )
+
+
+@pytest.fixture(autouse=True)
+def offline_mathjax(monkeypatch):
+    monkeypatch.setattr(continuous, "refresh_mathjax", lambda _source: None)
 
 
 class ExhaustedObserver:
@@ -393,7 +400,8 @@ def test_cpb_sigterm_dismisses_source_fixes_before_opening_preview(
     os.environ.get("PYDIFFTOOLS_LOCAL_CPB_BROWSER") != "1",
     reason="opt in to the local Chrome smoke test",
 )
-def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path):
+@pytest.mark.parametrize("cached", [False, True])
+def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path, cached):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(
         "PYDIFFTOOLS_UPDATE_CHECK_LAST_RAN_UTC_DATE",
@@ -402,9 +410,32 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path):
     monkeypatch.setattr(continuous, "zotero_notice", lambda: None)
     source = tmp_path / "content.md"
     source.write_text(
-        '# Preview smoke test\n\n![Caption.](<diagram> "Literal <tag>")'
+        "# Preview smoke test\n\nMapped preview prose.\n\nFormula $x$.\n\n"
+        '![Caption.](<diagram> "Literal <tag>")'
         "{#fig:smoke}\n"
     )
+    mathjax = tmp_path / "MathJax-3.1.2/es5/tex-mml-chtml.js"
+    if cached:
+        mathjax.parent.mkdir(parents=True)
+        mathjax.touch()
+    checking = threading.Event()
+    release = threading.Event()
+    timed_out = threading.Event()
+
+    def slow_download(_source_dir):
+        checking.set()
+        if not release.wait(15):
+            timed_out.set()
+
+    monkeypatch.setattr(continuous, "refresh_mathjax", slow_download)
+    jumps = []
+    jumped = threading.Event()
+
+    def record_jump(path, line):
+        jumps.append((Path(path), line))
+        jumped.set()
+
+    monkeypatch.setattr(source_jump, "open_source_line", record_jump)
     with bind_forward_search_server(
         (continuous.FORWARD_SEARCH_HOST, 0), "test reservation",
     ) as reservation:
@@ -423,11 +454,27 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path):
 
         def verify(url):
             navigate(url)
+            assert checking.wait(2)
+            assert not timed_out.is_set()
             assert preview.current_url == url
             assert preview.execute_script(
                 "return !!document.getElementById('fig:smoke')"
                 " && !!document.getElementById('pydifft-source-jump-config');"
             )
+            assert preview.execute_script(
+                "return [...document.scripts].filter(s => "
+                "/mathjax/i.test(s.src)).map(s => s.src);"
+            ) == ([mathjax.as_uri()] if cached else [])
+            if not cached:
+                assert preview.find_elements(By.TAG_NAME, "math")
+            paragraph = preview.find_element(
+                By.XPATH, "//p[text()='Mapped preview prose.']"
+            )
+            ActionChains(preview).context_click(paragraph).perform()
+            preview.find_element(
+                By.XPATH, "//button[text()='Jump to source']"
+            ).click()
+            assert jumped.wait(3)
             visited.append(url)
             preview.close()
 
@@ -435,8 +482,12 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path):
         return preview
 
     monkeypatch.setattr(webdriver, "Chrome", headless_chrome)
-    command_line.main(["cpb", source.name])
+    try:
+        command_line.main(["cpb", source.name])
+    finally:
+        release.set()
     assert visited == [source.with_suffix(".html").as_uri()]
+    assert jumps == [(source, 3)]
 
 
 def test_cpb_does_not_rebuild_or_reopen_after_browser_closes(

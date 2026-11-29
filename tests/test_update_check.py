@@ -1,8 +1,11 @@
 import json
 import io
 import os
+import threading
 import time
 import urllib.error
+
+import pytest
 
 from pydifftools import update_check
 from pydifftools import command_line
@@ -58,7 +61,7 @@ def test_check_update_handles_offline(monkeypatch):
     assert is_outdated is False
 
 
-def test_check_update_uses_newer_editable_source_version(tmp_path, monkeypatch):
+def test_check_update_uses_newer_source_version(tmp_path, monkeypatch):
     # Editable installs can have stale dist metadata after a branch merge, so
     # prefer a newer source-tree pyproject version when available.
     monkeypatch.setattr(
@@ -131,3 +134,30 @@ def test_cli_update_check_runs_once_per_day(monkeypatch):
 
     command_line.main([])
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("command", ["cpb", "gd"])
+def test_preview_dispatch_does_not_wait_for_pypi(monkeypatch, command):
+    monkeypatch.delenv(
+        "PYDIFFTOOLS_UPDATE_CHECK_LAST_RAN_UTC_DATE", raising=False
+    )
+    started = threading.Event()
+    release = threading.Event()
+    timed_out = threading.Event()
+
+    def slow_check(_package):
+        started.set()
+        if not release.wait(5):
+            timed_out.set()
+        return None, None, False
+
+    monkeypatch.setattr(command_line.update_check, "check_update", slow_check)
+    try:
+        try:
+            command_line.main([command, "--help"])
+        except SystemExit as exc:
+            assert exc.code == 0
+        assert started.wait(2)
+        assert not timed_out.is_set()
+    finally:
+        release.set()
