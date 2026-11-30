@@ -91,12 +91,13 @@ def align_line_breaks(
     desired_width=DEFAULT_DESIRED_WIDTH,
     *,
     whole_document=False,
+    alignment_only=False,
 ):
     """Return changed hunks with original, linted and proposed layouts.
 
-    Align words with minimal diff, reuse equivalent source whitespace,
-    then preserve complete reference lines and enforce line linting. CPB
-    and wmatch apply the aligned layout automatically.
+    Alignment-only callers share reference whitespace restoration. CPB
+    also supplies a width so it can recover working-copy breaks removed
+    by alignment before its document-wide width check.
     Width can be a number or a function choosing a limit after restoration.
     Restore whitespace before re-diffing and checking changed source lines.
     """
@@ -381,6 +382,13 @@ def align_line_breaks(
             left = start + tokens[number][1]
             right = start + tokens[number + 1][1]
             region = region_at(current_comments, left)
+            # In Markdown alignment, the working copy owns HTML comment
+            # placement, including the whitespace on either side.
+            if alignment_only and (
+                region is not None
+                or region_at(current_comments, right) is not None
+            ):
+                return raw == replacement
             if region is not None and right < region[1]:
                 return True
             region = region_at(current_equations, left)
@@ -441,6 +449,11 @@ def align_line_breaks(
             )[0]
             if (
                 prefix != old_prefix
+                and not (
+                    alignment_only
+                    and region_at(current_comments, start + tokens[number][1])
+                    is not None
+                )
                 and current_layout[4][j1 + row]
                 and reference_layout[4][i1 + old_row]
             ):
@@ -500,6 +513,8 @@ def align_line_breaks(
                     raw = old_gaps[old_number]
                     if not equivalent_gap(number, raw):
                         continue
+                    if alignment_only and raw == gaps[number]:
+                        continue
                     region = region_at(regions, start + tokens[number][1])
                     inside_region = (
                         region is not None
@@ -557,6 +572,14 @@ def align_line_breaks(
             render(whitespace), i1, i2, j1, j2,
             context_first, context_start, context_stop, gaps,
         ))
+    if alignment_only and width is None:
+        return [
+            {
+                "start": starts[j1], "stop": starts[j2],
+                "before": current[starts[j1]:starts[j2]], "aligned": restored,
+            }
+            for restored, _, _, j1, j2, *_ in restored_hunks
+        ]
     # {{{ re-diff the complete restored source in one Git diff
     new_rows, restored_starts = [], []
     position = 0
@@ -567,14 +590,15 @@ def align_line_breaks(
         position = j2
     new_rows.extend(lines[position:])
     changed_rows = set()
-    for operation, _, _, a, b in minimal_opcodes(reference_lines, new_rows):
-        if operation != "equal":
-            changed_rows.update(range(a, b))
+    if not alignment_only:
+        for operation, _, _, a, b in minimal_opcodes(
+            reference_lines, new_rows,
+        ):
+            if operation != "equal":
+                changed_rows.update(range(a, b))
     # }}}
-    for hunk, (
-        restored, i1, i2, j1, j2,
-        context_first, context_start, context_stop, original_gaps,
-    ) in enumerate(restored_hunks):
+    for hunk, (restored, i1, i2, j1, j2, context_first, context_start,
+               context_stop, original_gaps) in enumerate(restored_hunks):
         start, stop = starts[j1], starts[j2]
         local_start = start - context_start
         context_row = j1 - context_first
@@ -639,6 +663,12 @@ def align_line_breaks(
             ):
                 continue
             if "\n" in original_gaps[number] and "\n" not in raw:
+                if alignment_only:
+                    # CPB's maximum-width pass starts by recovering
+                    # existing working-copy breaks on overlong lines.
+                    if lengths[row] > width:
+                        edits[number] = original_gaps[number]
+                    continue
                 # Restoration joined a break the user had.  Past the hard
                 # width the row must be split anyway, so the user's break
                 # is put back (wmatch never splits a row that matches the
@@ -668,7 +698,7 @@ def align_line_breaks(
                     )
                 ):
                     edits[number] = original_gaps[number]
-            elif "\n" in raw and not (
+            elif not alignment_only and "\n" in raw and not (
                 re.search(r" {2,}\r?\n", raw)
                 or restored[end - 1:end] == "\\"
             ):
@@ -718,6 +748,12 @@ def align_line_breaks(
             output.extend((restored[position:left], replacement))
             position = right
         output.append(restored[position:])
+        if alignment_only:
+            results.append({
+                "start": start, "stop": stop, "before": before,
+                "aligned": "".join(output),
+            })
+            continue
         if plan_markdown:
             markdown_hunks.append((
                 j1, j2, i1, head, "".join(output), guarded_eligible,
@@ -782,7 +818,7 @@ def align_line_breaks(
                 "moves": moves,
             }
         )
-    if plan_markdown:
+    if plan_markdown and not alignment_only:
         # {{{ Choose breaks in the assembled layout, with the full syntax.
         # Reference preservation is eligibility for the same wrapping plan,
         # including when a restored line spans parts of two original hunks.

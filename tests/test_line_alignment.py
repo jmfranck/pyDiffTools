@@ -359,7 +359,7 @@ def test_hidden_source_layout_matches_across_attached_punctuation(
     new.write_bytes(current.encode())
     run([str(old), str(new)])
     # wmatch reads text with universal newline handling.
-    assert new.read_text() == reference.replace(ending, "\n")
+    assert new.read_text() == current.replace(ending, "\n")
     subprocess.run(["git", "init", str(tmp_path)], check=True,
                    capture_output=True)
     new.write_bytes(reference.encode())
@@ -375,7 +375,7 @@ def test_hidden_source_layout_matches_across_attached_punctuation(
                    check=True)
     new.write_bytes(current.encode())
     autofix_markdown_file(new, wrapnumber=79, git_ref="jf_last")
-    assert new.read_bytes() == reference.encode()
+    assert new.read_bytes() == current.encode()
     assert not autofix_markdown_file(
         new, wrapnumber=79, git_ref="jf_last",
     )["fixes"]
@@ -751,7 +751,7 @@ def test_wmatch_guards_only_lines_in_the_restored_diff(
         assert new.read_text() == reference
 
 
-def test_wmatch_lints_a_changed_duplicate_of_a_reference_line(tmp_path):
+def test_wmatch_leaves_prose_linting_to_cpb(tmp_path):
     reference = (
         "First sentence. Second sentence.\n\nUnchanged anchor.\n\n"
         "Original words remain here.\n"
@@ -763,16 +763,12 @@ def test_wmatch_lints_a_changed_duplicate_of_a_reference_line(tmp_path):
     ))
     run([str(old), str(new)], trailing_dependent_phrase=0)
     assert new.read_text() == reference.replace(
-        "Original words remain here.", "First sentence.\nSecond sentence.",
+        "Original words remain here.", "First sentence. Second sentence.",
     )
 
 
-@pytest.mark.parametrize("separator,expected_separator", [
-    ("\n", " "), ("  \n", "  \n"), ("\\\n", "\\\n"),
-])
-def test_wmatch_combines_changed_short_lines_after_matching(
-    tmp_path, separator, expected_separator,
-):
+@pytest.mark.parametrize("separator", ["\n", "  \n", "\\\n"])
+def test_wmatch_leaves_short_line_joining_to_cpb(tmp_path, separator):
     old, new = tmp_path / "old.md", tmp_path / "new.md"
     old.write_text(
         "Former opening words here.\nOriginal ending words continue here.\n"
@@ -780,7 +776,7 @@ def test_wmatch_combines_changed_short_lines_after_matching(
     new.write_text("X" + separator + "Changed ending words continue here.\n")
     run([str(old), str(new)], trailing_dependent_phrase=0)
     assert new.read_text() == (
-        "X" + expected_separator + "Changed ending words continue here.\n"
+        "X" + separator + "Changed ending words continue here.\n"
     )
 
 

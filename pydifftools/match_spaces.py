@@ -11,9 +11,9 @@ def run(
     trailing_dependent_phrase=DEFAULT_TRAILING_DEPENDENT_PHRASE,
     desired_width=DEFAULT_DESIRED_WIDTH,
 ):
-    with open(arguments[0], encoding="utf-8") as fp:
+    with open(arguments[0], encoding="utf-8", newline="") as fp:
         text1 = fp.read()
-    with open(arguments[1], encoding="utf-8") as fp:
+    with open(arguments[1], encoding="utf-8", newline="") as fp:
         text2 = fp.read()
     filetype = (
         "markdown" if arguments[1].endswith((".md", ".qmd")) else "latex"
@@ -22,10 +22,11 @@ def run(
         text1,
         text2,
         filetype,
-        width=wrapnumber,
+        width=wrapnumber if filetype == "latex" else None,
         punctuation_slop=trailing_dependent_phrase,
         preserve_reference_lines=True,
         desired_width=desired_width,
+        alignment_only=filetype == "markdown",
     )
     if all(result["aligned"] == result["before"] for result in results):
         return
@@ -35,5 +36,5 @@ def run(
         pieces.extend((text2[position : result["start"]], result["aligned"]))
         position = result["stop"]
     pieces.append(text2[position:])
-    with open(arguments[1], "w", encoding="utf-8") as fp:
+    with open(arguments[1], "w", encoding="utf-8", newline="") as fp:
         fp.writelines(pieces)

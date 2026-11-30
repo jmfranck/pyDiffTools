@@ -5,6 +5,7 @@ import pytest
 
 from pydifftools.match_spaces import run
 from pydifftools.wrap_sentences import (
+    autofix_markdown_file,
     classify_lines,
     markdown_blocks,
     wrap_blocks,
@@ -230,14 +231,12 @@ REFERENCE = (
 
 
 @pytest.mark.parametrize("operation", ["insert", "replace"])
-def test_wmatch_reuses_wr_rules_and_preserves_other_lines(tmp_path, operation):
-    old = tmp_path / "old.md"
+def test_cpb_reuses_wr_rules_and_preserves_other_lines(tmp_path, operation):
     new = tmp_path / "new.md"
     addition = (
         "added words, with $x$ and several more words about"
         " an extended explanation "
     ) * 3
-    old.write_text(REFERENCE)
     first, rest = REFERENCE.split("\n", 1)
     changed = first.replace(
         "reference",
@@ -245,10 +244,10 @@ def test_wmatch_reuses_wr_rules_and_preserves_other_lines(tmp_path, operation):
         1,
     )
     new.write_text(changed + "\n" + rest)
-    run([str(old), str(new)])
+    autofix_markdown_file(new, wrapnumber=79, git_index=True)
     expected = wrap_prose(changed + "\n", 79) + rest
     assert new.read_text() == expected
-    run([str(old), str(new)])
+    autofix_markdown_file(new, wrapnumber=79, git_index=True)
     assert new.read_text() == expected
 
 
@@ -295,14 +294,12 @@ def test_wmatch_overflow_preserves_headers_and_indentation(
     )
 
 
-def test_wmatch_fallback_width_and_long_word(tmp_path):
-    old = tmp_path / "old.md"
+def test_cpb_fallback_width_and_long_word(tmp_path):
     new = tmp_path / "new.md"
-    old.write_text("Start end.\n")
     long_word = "https://example.org/" + "x" * 150
     text = "Start " + "extra words " * 20 + long_word + " end.\n"
     new.write_text(text)
-    run([str(old), str(new)])
+    autofix_markdown_file(new, wrapnumber=79, git_index=True)
     expected = wrap_prose(text, 79)
     assert new.read_text() == expected
     assert long_word in new.read_text()
@@ -447,8 +444,7 @@ def test_nested_containers_keep_terms_items_and_paragraphs_separate():
 
 
 @pytest.mark.parametrize("marker", ["- ", "12. ", "> ", ":   "])
-def test_wmatch_container_overflow_and_unchanged_neighbors(tmp_path, marker):
-    old = tmp_path / "old.md"
+def test_cpb_container_overflow_and_unchanged_neighbors(tmp_path, marker):
     new = tmp_path / "new.md"
     indent = marker if marker == "> " else " " * len(marker)
     heading = "Term\n" if marker.startswith(":") else ""
@@ -456,12 +452,11 @@ def test_wmatch_container_overflow_and_unchanged_neighbors(tmp_path, marker):
     source = heading + marker + reference_lines[0]
     source += "".join(indent + line for line in reference_lines[1:])
     source += "\nUnchanged paragraph with its original line breaks.\n"
-    old.write_text(source)
     changed = source.replace(
         "reference", "extra ordinary words " * 15 + "reference", 1
     )
     new.write_text(changed)
-    run([str(old), str(new)])
+    autofix_markdown_file(new, wrapnumber=79, git_index=True)
     result = new.read_text()
     assert result.endswith(
         "\nUnchanged paragraph with its original line breaks.\n"
@@ -471,7 +466,7 @@ def test_wmatch_container_overflow_and_unchanged_neighbors(tmp_path, marker):
     assert all(line.startswith(indent) for line in body[1:])
     assert max(map(len, body)) <= 79
     assert result.count(marker.strip()) == (len(body) if marker == "> " else 1)
-    run([str(old), str(new)])
+    autofix_markdown_file(new, wrapnumber=79, git_index=True)
     assert new.read_text() == result
 
 

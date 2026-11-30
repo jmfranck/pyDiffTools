@@ -28,7 +28,9 @@ def test_cpb_and_wmatch_share_matching_with_a_reference_width_policy(
     subprocess.run(["git", "-C", str(tmp_path), "add", new.name], check=True)
     new.write_text(edited)
     autofix_markdown_file(new, wrapnumber=79, git_index=True)
-    if len(reference.rstrip()) <= 79:
+    if "second sentence" in reference:
+        assert new.read_text() == reference.replace("here. ", "here.\n")
+    elif len(reference.rstrip()) <= 79:
         assert new.read_text() == reference
     else:
         assert len(new.read_text().splitlines()) == 2
@@ -133,16 +135,20 @@ def test_general_width_applies_to_stable_git_prose(tmp_path):
     assert max(map(len, path.read_text().splitlines())) <= 79
 
 
-def test_wmatch_passes_desired_width(tmp_path):
-    reference = "These stable words explain the water near an interface.\n"
-    current = reference.replace("the water", "the\ncold water")
-    old, new = tmp_path / "old.md", tmp_path / "new.md"
-    old.write_text(reference)
+def test_cpb_passes_desired_width_to_optional_wrap(tmp_path):
+    reference = "These stable words describe this synthesized interface"
+    current = reference + " with three words.\n"
+    new = tmp_path / "new.md"
+    new.write_text(reference + ".\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", new.name], check=True)
     for desired, expected in [
-        (45, current), (79, current.replace("the\ncold", "the cold")),
+        (45, reference + "\nwith three words.\n"), (79, current),
     ]:
         new.write_text(current)
-        run([str(old), str(new)], 79, 0, desired)
+        autofix_markdown_file(
+            new, wrapnumber=79, desired_width=desired, git_index=True,
+        )
         assert new.read_text() == expected
 
 
@@ -162,14 +168,14 @@ def test_screenshot_breaks_survive_git_restoration():
     assert result["aligned"] == current
 
 
-def test_cli_width_arguments_are_independent(tmp_path):
+def test_wmatch_cli_retains_independent_width_arguments_for_latex(tmp_path):
     import os
     import sys
     import time
 
     reference = "These stable words explain the water near an interface.\n"
     current = reference.replace("the water", "the\ncold water")
-    old, new = tmp_path / "old.md", tmp_path / "new.md"
+    old, new = tmp_path / "old.tex", tmp_path / "new.tex"
     old.write_text(reference)
     env = dict(os.environ)
     env["PYDIFFTOOLS_UPDATE_CHECK_LAST_RAN_UTC_DATE"] = time.strftime(

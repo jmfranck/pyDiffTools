@@ -1231,6 +1231,7 @@ class MarkdownSyntax:
     equations: list = field(default_factory=list)
     image_targets: list = field(default_factory=list)
     literal: list = field(default_factory=list)
+    inline_code: list = field(default_factory=list)
     unfinished_comment: int | None = None
     unfinished_math: tuple | None = None
 
@@ -1296,6 +1297,7 @@ def markdown_syntax(content, initially_open=False):
                 if value == inline_code:
                     inline_code = None
                     syntax.literal.append((inline_start, offset + token.end()))
+                    syntax.inline_code.append(syntax.literal[-1])
             elif math is not None:
                 if value == math:
                     syntax.equations.append((math_start, offset + token.end()))
@@ -1405,7 +1407,7 @@ def markdown_prose_spans(masked_content, wrapnumber):
 # also used by: line_alignment.align_line_breaks.
 def markdown_wrap_edits(
     content, wrapnumber, punctuation_slop, editable_rows, hard_width_rows,
-    *, syntax=None,
+    *, syntax=None, kind=None, working_copy=None,
 ):
     """Plan replacements of source lines using parsed Markdown and offsets.
 
@@ -1415,7 +1417,18 @@ def markdown_wrap_edits(
     syntax = markdown_syntax(content) if syntax is None else syntax
     masked = _mask_spans(content, syntax.comments)
     source_rows = content.splitlines(keepends=True)
+    if kind is not None:
+        # Keep inline code and math atomic in the two mandatory CPB passes.
+        # The mask retains source columns and leaves block syntax visible.
+        masked = _mask_spans(
+            masked, syntax.inline_code + [
+                (begin + 1, end - 1) for begin, end in syntax.equations
+                if content[begin:begin + 2] != "$$"
+            ], fill="x",
+        )
     masked_rows = masked.splitlines(keepends=True)
+    offsets = [0, *itertools.accumulate(map(len, source_rows))]
+    comment_starts = [start for start, _ in syntax.comments]
     plan = {}
     # {{{ Map breaks in container bodies back to their original source rows.
     for line, width, span in markdown_prose_spans(masked, wrapnumber):
@@ -1431,6 +1444,8 @@ def markdown_wrap_edits(
             span, width, punctuation_slop, line, all_breaks=True,
             editable_rows=editable_rows, hard_width_rows=hard_width_rows,
         ):
+            if kind is not None and edit.kind != kind:
+                continue
             row = edit.line - 1
             if row not in editable_rows and row not in hard_width_rows:
                 continue
@@ -1439,8 +1454,35 @@ def markdown_wrap_edits(
                 - len(rows[row - line + 1].rstrip())
             )
             edit = replace(edit, column=edit.column + prefix_width)
+            if kind is not None:
+                # A sentence can end immediately before an inline comment.
+                # Put the new break after that comment so it stays inline
+                # with the preceding prose, as it was in the working copy.
+                location = offsets[row] + edit.column - 1
+                comment = bisect_left(comment_starts, location + 1) - 1
+                if comment >= 0 and location < syntax.comments[comment][1]:
+                    end = syntax.comments[comment][1]
+                    if kind != "sentence" or end >= offsets[row + 1]:
+                        continue
+                    suffix = content[end:offsets[row + 1]]
+                    if not suffix.strip():
+                        continue
+                    edit = replace(
+                        edit, column=end - offsets[row] + 1,
+                    )
             plan.setdefault(row, {})[edit.column] = edit
     # }}}
+    # Recover the working copy's sentence separator when the same pair of
+    # words has an unambiguous original break. Container continuation syntax
+    # is generated from the parsed line instead.
+    working_breaks = {}
+    if working_copy is not None:
+        for match in re.finditer(
+            r"(\S+[.!?]\)?)(\r?\n {0,3})(?=(\S+))", working_copy,
+        ):
+            working_breaks.setdefault(
+                (match[1], match[3]), set(),
+            ).add(match[2])
     for row, edits in plan.items():
         original = source_rows[row].rstrip("\r\n")
         ending = source_rows[row][len(original):]
@@ -1448,12 +1490,24 @@ def markdown_wrap_edits(
         parts = [original[a:b] for a, b in zip(columns, columns[1:])]
         if all(part.strip() for part in parts):
             prefix = _continuation_prefix(original)
-            yield row, ((ending or "\n") + prefix).join(
-                part.lstrip() if index else part
-                for index, part in enumerate(
-                    [part.rstrip() for part in parts[:-1]] + parts[-1:]
-                )
-            ) + ending, min(edits.values(), key=lambda edit: edit.column).kind
+            output = [parts[0].rstrip()]
+            for index, (left, right) in enumerate(
+                itertools.pairwise(parts), 2,
+            ):
+                separator = (ending or "\n") + prefix
+                if working_breaks and not prefix.strip():
+                    original_breaks = working_breaks.get((
+                        left.split()[-1], right.split()[0],
+                    ), ())
+                    if len(original_breaks) == 1 and len(
+                        next(iter(original_breaks)).lstrip("\r\n")
+                    ) >= len(prefix):
+                        separator = next(iter(original_breaks))
+                output.extend((
+                    separator, right.lstrip() if index == len(parts)
+                    else right.strip(),
+                ))
+            yield row, "".join(output) + ending, edits[min(edits)].kind
 
 
 def markdown_lint_issues_from_text(
@@ -1671,6 +1725,165 @@ def apply_markdown_issue_fix(content, line_number, message):
     return "".join(lines), old_line, after, reason
 
 
+# also used by: tests/test_wrap_check.py.
+def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
+    """Apply optional CPB wrapping and joining after the mandatory lint."""
+    rows = content.splitlines(keepends=True)
+    base_rows = baseline.splitlines(keepends=True)
+    changed = set()
+    anchors = {}
+    # {{{ Diff the linted source without editing it. Match words only within
+    # each changed hunk, using a single word diff. Punctuation edits do not
+    # disqualify an anchor word. All anchors on a line must stay together.
+    old, new, locations = [], [], []
+    for operation, a, b, c, d in opcodes(base_rows, rows):
+        if operation == "equal":
+            continue
+        changed.update(range(c, d))
+        marker = f"{a}:{c}:"
+        for start, stop, source, words in (
+            (a, b, base_rows, old), (c, d, rows, new),
+        ):
+            for i in range(start, stop):
+                for word in WORD.finditer(source[i]):
+                    value = word[0].strip('.,:;!?()[]*"”’')  # noqa: Q000
+                    if value:
+                        words.append(marker + value)
+                        if words is new:
+                            locations.append((i, word.start(), word.end()))
+    for tag, _, _, start, stop in opcodes(old, new):
+        if tag == "equal":
+            for row, left, right in locations[start:stop]:
+                anchors[row] = (anchors.get(row, (left, right))[0], right)
+    # }}}
+    # {{{ Optional wrap. The desired width triggers consideration of a break.
+    # Use parsed prose bodies so list/quote margins and protected syntax are
+    # handled before choosing a break. Prefer punctuation near the maximum.
+    syntax = markdown_syntax(content)
+    protected = sorted(
+        syntax.comments + syntax.equations + syntax.literal
+        + syntax.image_targets
+    )
+    protected_starts = [start for start, _ in protected]
+    offsets = [0, *itertools.accumulate(map(len, rows))]
+    masked = _mask_spans(content, syntax.comments)
+    masked_rows = masked.splitlines(keepends=True)
+    starts_block = re.compile(
+        r"^(?:[#>`~<]|:{1,3}(?:\s|$)|[-+*](?:\s|$)|"
+        r"\d+[.)](?:\s|$)|[=-]+\s*$|\[.+?\]:)"
+    )
+    for first, available, span in markdown_prose_spans(masked, width):
+        for row, body in enumerate(span.splitlines(), first - 1):
+            if (
+                row not in changed or rows[row] != masked_rows[row]
+                or not desired < len(rows[row].rstrip()) < width
+                or not body.strip()
+            ):
+                continue
+            prefix = len(rows[row].rstrip()) - len(body.rstrip())
+            candidates = []
+            for gap in re.finditer(r"[ \t]+(?=\S)", body):
+                column = prefix + gap.start()
+                position = offsets[row] + column
+                protection = bisect_left(protected_starts, position) - 1
+                if (
+                    not body[:gap.start()].strip()
+                    or body[gap.start() - 1] == "\\"
+                    or starts_block.match(body[gap.end():])
+                    or row in anchors and anchors[row][0] < column
+                    < anchors[row][1]
+                    or protection >= 0 and position < protected[protection][1]
+                ):
+                    continue
+                punctuated = (
+                    slop > 0 and 0 <= available - gap.start() <= slop
+                    and (body[gap.start() - 1] in ",;:)-–—"
+                         or body[gap.end()] == "(")
+                )
+                candidates.append((
+                    not punctuated, abs(desired - column), column,
+                ))
+            if candidates:
+                column = min(candidates)[2]
+                original = rows[row].rstrip("\r\n")
+                ending = rows[row][len(original):]
+                rows[row] = (
+                    original[:column].rstrip() + (ending or "\n")
+                    + _continuation_prefix(original)
+                    + original[column:].lstrip() + ending
+                )
+    # }}}
+    # {{{ Short added lines join last, so they include any fragment created
+    # by the optional wrap. A join uses the hard maximum, not the desired
+    # width. Prefer a changed neighbor, then the shorter combined line.
+    active = set()
+    position = 0
+    for row, text in enumerate(rows):
+        count = len(text.splitlines())
+        if row in changed:
+            active.update(range(position, position + count))
+        position += count
+    content = "".join(rows)
+    rows = content.splitlines(keepends=True)
+    syntax = markdown_syntax(content)
+    masked = _mask_spans(content, syntax.comments)
+    masked_rows = masked.splitlines(keepends=True)
+    prose_words = _mask_spans(
+        masked, syntax.equations + syntax.literal + syntax.image_targets,
+    ).splitlines()
+    candidates = []
+    protected = sorted(
+        syntax.equations + syntax.literal + syntax.image_targets
+    )
+    protected_starts = [start for start, _ in protected]
+    offsets = [0, *itertools.accumulate(map(len, rows))]
+    for first, available, span in markdown_prose_spans(masked, width):
+        bodies = span.splitlines()
+        for row, (left, right) in enumerate(
+            zip(bodies, bodies[1:]), first - 1,
+        ):
+            if not left.strip() or not right.strip():
+                continue
+            original = rows[row].rstrip("\r\n")
+            boundary = offsets[row] + len(original)
+            protection = bisect_left(protected_starts, boundary) - 1
+            if rows[row:row + 2] != masked_rows[row:row + 2] or (
+                original.endswith(("  ", "\\"))
+                or protection >= 0 and boundary < protected[protection][1]
+            ) or not original.endswith(
+                left.rstrip()
+            ) or not rows[row + 1].rstrip("\r\n").rstrip().endswith(
+                right.rstrip()
+            ):
+                continue
+            joined = left.rstrip() + " " + right.lstrip()
+            if len(joined.rstrip()) > available or any(
+                match.start(2) == len(left.rstrip())
+                for match in SENTENCE_BOUNDARY.finditer(joined)
+            ):
+                continue
+            for short, neighbor in ((row, row + 1), (row + 1, row)):
+                if short in active and 0 < len(
+                    WORD.findall(prose_words[short])
+                ) < 3:
+                    candidates.append((
+                        neighbor not in active, len(joined.rstrip()), row,
+                        len(right.rstrip()),
+                    ))
+    used = set()
+    for _, _, row, right_width in sorted(candidates):
+        if used.isdisjoint((row, row + 1)):
+            used.update((row, row + 1))
+            right = rows[row + 1].rstrip("\r\n").rstrip()
+            rows[row] = (
+                rows[row].rstrip() + " " + right[-right_width:].lstrip()
+                + rows[row + 1][len(right):]
+            )
+            rows[row + 1] = ""
+    return "".join(rows)
+    # }}}
+
+
 # also used by: tests/test_wrap_check.py and tests/test_line_alignment.py.
 def autofix_markdown_file(
     filename, wrapnumber=55, punctuation_slop=20, git_head=False,
@@ -1680,8 +1893,11 @@ def autofix_markdown_file(
 
     With `git_index` or `git_head`, use the index or HEAD as the baseline.
     An explicit `git_ref` enables alignment and overrides both flags.
-    All line-break alignments are applied automatically to keep the diff
-    small while enforcing the source wrapping rules.
+
+    CPB first restores reference whitespace like Markdown wmatch. Then it
+    enforces maximum width and sentence starts throughout the prose. A fresh
+    diff selects lines for optional wrapping and short-line joins, in that
+    order. Markdown cleanup runs last, immediately before writing the source.
     """
     with open(filename, encoding="utf-8", newline="") as fp:
         content = fp.read()
@@ -1719,50 +1935,61 @@ def autofix_markdown_file(
             if git_ref is not None:
                 raise RuntimeError(baseline_error + f"\n{exc}") from exc
         # }}}
-    if baseline is not None:
-        from .line_alignment import align_line_breaks
+    if baseline is not None or git_index or git_head:
+        from .line_alignment import align_line_breaks, minimal_opcodes
 
-        # {{{ apply all shared alignments and report the changes made
-        results = align_line_breaks(
-            baseline, content, width=wrapnumber, desired_width=desired_width,
-            punctuation_slop=punctuation_slop,
-            whole_document=True,
-        )
-        shift = 0
+        # {{{ Alignment and mandatory lint. Keep the reference comparison
+        # separate from lint so even a line inherited from the base must
+        # satisfy the hard width and sentence rules.
         output = []
         position = 0
-        for result in results:
-            line = result["line"] + shift
-            moves = result["moves"]
-            chosen = result["aligned"]
-            if chosen != result["before"]:
-                reasons = []
-                if result.get("reason"):
-                    reasons.append(PROSE_FIX_REASONS[result["reason"]])
-                elif not moves and result["linted"] != result["before"]:
-                    reasons.append(
-                        "One or more lines broke the source wrapping rules. "
-                        "I moved trailing phrases or extra words to new "
-                        "lines and started sentences on new lines."
-                    )
-                if moves:
-                    reasons.append(
-                        "One or more edits moved line breaks away from "
-                        f"where {baseline_label} has them. "
-                        "I put those breaks back to minimize the diff, "
-                        "while enforcing the source wrapping rules."
-                    )
-                fixes.append({
-                    "line": line, "reason": " ".join(reasons),
-                    "before": result["before"].rstrip("\r\n"),
-                    "after": chosen.rstrip("\r\n"),
-                })
-                output.extend((content[position:result["start"]], chosen))
-                position = result["stop"]
-            shift += chosen.count("\n") - result["before"].count("\n")
+        for edit in align_line_breaks(
+            baseline or "", content, width=wrapnumber, alignment_only=True,
+        ):
+            output.extend((content[position:edit["start"]], edit["aligned"]))
+            position = edit["stop"]
         output.append(content[position:])
         content = "".join(output)
+        restored = content
+        for kind in ("line too long", "sentence"):
+            rows = content.splitlines(keepends=True)
+            # Width uses wr's breakpoint rule with punctuation considered
+            # only on overlong lines. The next pass handles sentence starts
+            # independently, regardless of the line's length or Git history.
+            for row, replacement, _ in markdown_wrap_edits(
+                content, wrapnumber, punctuation_slop, range(len(rows)),
+                range(len(rows)) if kind == "line too long" else (),
+                kind=kind,
+                working_copy=original if kind == "sentence" else None,
+            ):
+                rows[row] = replacement
+            content = "".join(rows)
+        linted = content
         # }}}
+        # The fresh diff is read-only. It governs only optional wrapping
+        # and short-line joining, which run after the two mandatory passes.
+        if baseline is not None:
+            content = _diff_prose_cleanup(
+                content, baseline, wrapnumber, desired_width,
+                punctuation_slop, minimal_opcodes,
+            )
+        before = original.splitlines(keepends=True)
+        after = content.splitlines(keepends=True)
+        for operation, a, b, c, d in minimal_opcodes(before, after):
+            if operation != "equal":
+                fixes.append({
+                    "line": c + 1,
+                    "reason": (
+                        "I put those breaks back to minimize the diff against "
+                        f"the {baseline_label} while enforcing wrapping rules."
+                        if restored != original and baseline is not None
+                        else "I adjusted the source line breaks."
+                        if linted == restored
+                        else "I enforced maximum width and sentence starts."
+                    ),
+                    "before": "".join(before[a:b]).rstrip("\r\n"),
+                    "after": "".join(after[c:d]).rstrip("\r\n"),
+                })
     else:
         # Without a reference, use the same planner with all prose editable.
         rows = content.splitlines(keepends=True)
@@ -1776,8 +2003,9 @@ def autofix_markdown_file(
             })
             rows[row] = replacement
         content = "".join(rows)
-    # Syntax fixes can remove lines, so handle each batch from bottom to top.
-    # Prose breaks were already decided together with the source layout.
+    # Final Markdown cleanup. Prose layout is settled. Remove single stray
+    # spaces and fix recognized source typos, then report unfinished spans.
+    # Cross-reference fixes may remove lines, so edit each batch bottom-up.
     for _ in range(100):
         syntax = markdown_syntax(content)
         issues = markdown_lint_issues_from_text(

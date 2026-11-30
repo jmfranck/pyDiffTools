@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -78,9 +79,35 @@ def test_qmdb_map_keeps_included_file_identity(tmp_path):
     ]
 
 
-def test_chrome_search_preserves_copy_and_layout(tmp_path, chrome_driver_path):
-    from pathlib import Path
+@pytest.mark.parametrize("filter_suffix", ["", "_margin", "_no_comments"])
+def test_line_map_after_comment_list(tmp_path, filter_suffix):
+    if not shutil.which("pandoc"):
+        pytest.skip("pandoc is unavailable")
+    source = tmp_path / "notes.md"
+    original = (
+        "<comment>\nAn aside.\n\n- A list item.\n</comment>\n"
+        "First line of the manuscript.\nSecond line of the manuscript.\n"
+    )
+    source.write_text(original)
+    marked, nonce = mark_source_lines(original, source)
+    output = tmp_path / "notes.html"
+    comment_filter = (
+        Path(__file__).parents[1] / "pydifftools"
+        / f"comment_tags{filter_suffix}.lua"
+    )
+    output.write_text(subprocess.check_output(
+        ["pandoc", "-s", "--wrap=none", "--lua-filter", str(comment_filter)],
+        input=marked, text=True,
+    ))
+    extract_source_lines(output, nonce, source)
+    root = html.document_fromstring(output.read_text())
+    entries = json.loads(root.get_element_by_id("pydifft-line-map").text)
+    assert [points for _, _, points in entries if [0, 6] in points] == [
+        [[0, 6], [30, 7]],
+    ]
 
+
+def test_chrome_search_preserves_copy_and_layout(tmp_path, chrome_driver_path):
     from selenium import webdriver
     from selenium.webdriver.chrome.service import Service
     from selenium.webdriver.common.action_chains import ActionChains

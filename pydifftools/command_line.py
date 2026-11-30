@@ -380,6 +380,11 @@ def gvr(arguments):
 
 @register_command(
     "match whitespace",
+    description=(
+        "Match source whitespace to a reference. Markdown alignment preserves "
+        "the working copy's HTML comment placement. The wrapping options "
+        "apply to LaTeX files."
+    ),
     filename_extensions={"arguments": [".md", ".tex"]},
     argument_options={
         **WRAPPING_ARGUMENTS,

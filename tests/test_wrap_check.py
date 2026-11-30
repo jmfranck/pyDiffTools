@@ -785,7 +785,7 @@ def test_parenthesized_sentence_end_is_shared_across_wrapping_tools(tmp_path):
 
     path.write_text(source)
     run([str(reference), str(path)])
-    assert path.read_text() == expected
+    assert path.read_text() == source
 
     path.write_text(source)
     autofix_markdown_file(path, git_index=True)
@@ -821,7 +821,71 @@ def test_appended_words_restore_head_lines_and_stay_within_width(tmp_path):
         "three hyperfine lines, and of the\n"
     ) in fixed
     assert "development of a script\nin a few lines\n" in fixed
-    assert numstat(path) == (3, 1)
+    assert "of these spectra\nacross all samples.\n" in fixed
+    assert numstat(path) == (4, 1)
+
+
+def test_cpb_lints_reference_lines_before_diff_cleanup(tmp_path):
+    text = (
+        "The original working lines still contain several extra words "
+        "here. Another sentence starts here. \n"
+    )
+    path = committed_source(tmp_path, text)
+    autofix_markdown_file(path, wrapnumber=60, git_index=True)
+    assert path.read_text() == (
+        "The original working lines still contain several extra words\n"
+        "here.\nAnother sentence starts here.\n"
+    )
+
+
+@pytest.mark.parametrize("previous_changed", [False, True])
+def test_cpb_short_added_line_uses_diff_then_width(tmp_path, previous_changed):
+    previous = "These earlier source words provide a longer continuation"
+    following = "here is the end of the thought.\n"
+    path = committed_source(tmp_path, previous + "\n" + following)
+    if previous_changed:
+        previous = previous.replace("earlier", "updated")
+    path.write_text(previous + "\nupon\n" + following)
+    autofix_markdown_file(path, wrapnumber=79, git_index=True)
+    assert path.read_text() == (
+        previous + " upon\n" + following if previous_changed
+        else previous + "\nupon " + following
+    )
+
+
+def test_cpb_sentence_break_keeps_inline_html_comment_in_place(tmp_path):
+    path = committed_source(
+        tmp_path, "This sentence ends. <!-- keep here --> Another starts.\n",
+    )
+    autofix_markdown_file(path, wrapnumber=79, git_index=True)
+    assert path.read_text() == (
+        "This sentence ends. <!-- keep here -->\nAnother starts.\n"
+    )
+
+
+def test_cpb_recovers_working_copy_breaks_during_lint(tmp_path):
+    first = "These original words would be longer than the maximum"
+    second = "when a single line would hold the entire sentence."
+    third = "A second sentence starts here."
+    path = committed_source(tmp_path, f"{first} {second} {third}\n")
+    edited = f"{first}\n{second}\n  {third}\n"
+    path.write_text(edited)
+    autofix_markdown_file(path, wrapnumber=60, git_index=True)
+    assert path.read_text() == edited
+
+
+def test_optional_punctuation_wrap_precedes_short_line_join():
+    from pydifftools.line_alignment import minimal_opcodes
+    from pydifftools.wrap_sentences import _diff_prose_cleanup
+
+    baseline = "Former wording.\nCooling follows the reference case.\n"
+    current = (
+        "A newly written sentence explains these spectra at room "
+        "temperature, upon\nCooling follows a distinct measurement.\n"
+    )
+    assert _diff_prose_cleanup(
+        current, baseline, 79, 45, 20, minimal_opcodes,
+    ) == current.replace("temperature, upon\n", "temperature,\nupon ")
 
 
 def test_stray_line_break_in_an_unchanged_line_is_rejoined(tmp_path):
@@ -870,8 +934,11 @@ def test_diff_wrap_enforces_maximum_width_without_word_allowance(
             run([str(old), str(path)], width, 0)
         result = path.read_text()
         assert result.split() == current.split()
-        assert result != current
-        assert result.splitlines()[0] == first.replace("Stable", "Edited")
+        if command == "cpb":
+            assert result != current
+            assert result.splitlines()[0] == first.replace("Stable", "Edited")
+        else:
+            assert result == current
 
 
 def test_one_moved_line_break_is_moved_back(tmp_path):
@@ -961,12 +1028,11 @@ def test_rm_esr_restores_full_head_lines_in_rewritten_sentence(
 
     report = autofix_markdown_file(path, wrapnumber=79, git_head=True)
 
-    # the restored ESR line rejoins "vibrations, the", as in the edit, and
-    # the short "employ a setup" joins the changed line before it; both
-    # joined lines fit in the desired width
+    # Restore the ESR and capillary lines. The three-word "employ a setup"
+    # exceeds the short-line join threshold.
     expected = edited.replace(
         "the ESR measurements presented in the main text\nemploy",
-        "the ESR measurements\npresented in the main text employ",
+        "the ESR measurements\npresented in the main text\nemploy",
     ).replace("tube (1.50", "tube\n(1.50")
     assert path.read_text() == expected
     assert report["fixes"] and report["layout"] == []
@@ -979,7 +1045,9 @@ def test_rm_esr_restores_full_head_lines_in_rewritten_sentence(
     run([str(reference), str(matched)])
     # wmatch must retain the restored ESR line, which splits the new diff
     # into separate hunks; only CPB can join across that unchanged line.
-    assert matched.read_text() == expected
+    assert matched.read_text() == expected.replace(
+        "vibrations, the ESR", "vibrations, the\nESR",
+    )
 
 
 def test_short_changed_lines_rejoin_an_embedded_head_line_once(tmp_path):
@@ -1015,6 +1083,8 @@ def test_short_changed_line_joins_unchanged_neighbor_when_it_fits(
 
     assert path.read_text() == (
         "hello world this is a short line\nanother unchanged\n"
+        if command == "cpb"
+        else "hello world this is a\nshort line\nanother unchanged\n"
     )
 
 
@@ -1154,9 +1224,9 @@ def test_rewritten_sentence_reuses_whitespace_between_matched_words(tmp_path):
         path, wrapnumber=79, desired_width=79, git_head=True,
     )
 
-    # the short "in bulk water" joins the changed line before it
+    # The final two-word fragment joins the changed line before it.
     expected = rewrite.replace("dynamics\nof", "dynamics of").replace(
-        "probes\nin bulk", "probes in bulk",
+        "water\ndiffer", "water differ",
     )
     assert path.read_text() == expected
     assert expected.split() == rewrite.split()
@@ -1235,7 +1305,7 @@ def test_diff_lint_selects_index_or_revision_for_nested_file(tmp_path, ref):
 
 @pytest.mark.parametrize("ref", [None, "@", "jf_last"])
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
-def test_diff_lint_restores_html_comment_layout(tmp_path, ref, ending):
+def test_diff_lint_preserves_working_copy_comments(tmp_path, ref, ending):
     reference = (
         "Before unchanged.\n"
         "<!-- this section seems to have been moved from after paragraph\n"
@@ -1272,8 +1342,8 @@ def test_diff_lint_restores_html_comment_layout(tmp_path, ref, ending):
         path, wrapnumber=79, git_index=True, git_ref=ref,
     )
 
-    assert path.read_bytes() == reference.replace("\n", ending).encode()
-    assert report["fixes"] and report["warnings"] == []
+    assert path.read_bytes() == current.replace("\n", ending).encode()
+    assert not any(report.values())
     assert not any(
         autofix_markdown_file(
             path, wrapnumber=79, git_index=True, git_ref=ref,
@@ -1293,7 +1363,9 @@ def test_diff_lint_applies_leading_whitespace_fixes(tmp_path, ref, ending):
         path, wrapnumber=79, git_index=True, git_ref=ref,
     )
 
-    assert path.read_bytes() == reference.replace("\n", ending).encode()
+    assert path.read_bytes() == current.replace(
+        " Visible", "  Visible",
+    ).replace("\n", ending).encode()
     assert report["fixes"] and report["warnings"] == []
     assert not any(
         autofix_markdown_file(

@@ -214,7 +214,7 @@ def test_wrapping_commands_reject_invalid_limits(command, paths, options):
 
 
 @pytest.mark.parametrize("distance", [0, 19, 20])
-def test_wmatch_cli_applies_shared_dependent_phrase_option(tmp_path, distance):
+def test_wmatch_markdown_leaves_punctuation_wrap_to_cpb(tmp_path, distance):
     old, new = tmp_path / "old.md", tmp_path / "new.md"
     prefix = "These measurements characterize the dynamics,"
     text = prefix + " short phrase.\n"
@@ -231,8 +231,7 @@ def test_wmatch_cli_applies_shared_dependent_phrase_option(tmp_path, distance):
             str(distance),
         ]
     )
-    expected = prefix + "\nshort phrase.\n" if distance == 20 else text
-    assert new.read_text() == expected
+    assert new.read_text() == text
 
 
 @pytest.mark.parametrize("diff", [None, "@", "jf_last"])

@@ -431,7 +431,12 @@ function Blocks(blocks)
 
         -- Keep trailing content after the closer in main flow.
         for after_index = 1, #after_close_blocks do
-          out:insert(after_close_blocks[after_index])
+          local trailing = after_close_blocks[after_index]
+          -- Prose extracted from a tight list needs its own paragraph.
+          if blocks[j].t == "BulletList" and trailing.t == "Plain" then
+            trailing = pandoc.Para(trailing.content)
+          end
+          out:insert(trailing)
         end
         i = j + 1
       else

@@ -313,11 +313,12 @@ function Blocks(blocks)
         end
 
         for after_index = 1, #after_close_blocks do
-          if not (
-            after_close_blocks[after_index].t == "Div"
-            and has_comment_class(after_close_blocks[after_index])
-          ) then
-            out:insert(after_close_blocks[after_index])
+          local trailing = after_close_blocks[after_index]
+          -- Prose extracted from a tight list needs its own paragraph.
+          if blocks[j].t == "BulletList" and trailing.t == "Plain" then
+            out:insert(pandoc.Para(trailing.content))
+          elseif not (trailing.t == "Div" and has_comment_class(trailing)) then
+            out:insert(trailing)
           end
         end
         i = j + 1
