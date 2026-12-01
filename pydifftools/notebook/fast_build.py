@@ -538,8 +538,8 @@ class RenderNotebook:
         return list(self.nodes.keys())
 
     def _hash_file(self, path):
-        data = path.read_bytes()
-        return hashlib.md5(data).hexdigest()
+        # Invalidate staged HTML from before source mapping was added.
+        return hashlib.md5(b"source-map\0" + path.read_bytes()).hexdigest()
 
     def status_contains(self, path, tag):
         if path not in self.nodes:
@@ -2226,6 +2226,8 @@ def add_navigation(html_path: Path, pages: list[dict], current: str):
             head.append(frag)
         else:
             body[0].insert(0, frag)
+    # Navigation changes the body element indices used by the source map.
+    finish_source_map(root, PROJECT_ROOT)
     tree.write(str(html_path), encoding="utf-8", method="html")
 
 
@@ -2420,7 +2422,6 @@ def postprocess_html(html_path: Path, include_root: Path, resource_root: Path):
     ).read_text(encoding="utf-8")
     head.append(script)
     # }}}
-    finish_source_map(root, PROJECT_ROOT)
     html_path.write_text(lxml_html.tostring(root, encoding="unicode"))
 
 

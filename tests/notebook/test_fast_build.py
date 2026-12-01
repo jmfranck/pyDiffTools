@@ -689,19 +689,52 @@ def test_refresh_callback_never_sees_menu_less_page(fb, monkeypatch):
 
 
 def test_all_render_targets_receive_navigation_template(fb):
-    Path("first_page.qmd").write_text("# First page\n\nContent")
-    Path("second_page.qmd").write_text("# Second page\n\nContent")
+    first = Path("first_page.qmd")
+    first.write_text(
+        "# First page\n\nFirst paragraph.\n\n{{< include fragment.qmd >}}\n"
+    )
+    Path("fragment.qmd").write_text("# Fragment\n\nIncluded paragraph.\n")
+    second = Path("second_page.qmd")
+    second.write_text("# Second page\n\nSecond paragraph.\n")
     config = yaml.safe_load(Path("_quarto.yml").read_text())
     if "project" not in config:
         config["project"] = {}
     config["project"]["render"] = ["first_page.qmd", "second_page.qmd"]
     Path("_quarto.yml").write_text(yaml.safe_dump(config))
 
+    # A cached page from before source mapping also needs to be searchable.
+    fb.BUILD_DIR.mkdir()
+    shutil.copyfile(second, fb.BUILD_DIR / second)
+    (fb.BUILD_DIR / "second_page.html").write_text(
+        "<html><body><p>Second paragraph.</p></body></html>"
+    )
+    (fb.BUILD_DIR / "checksums.json").write_text(json.dumps({
+        second.as_posix(): fb.hashlib.md5(second.read_bytes()).hexdigest()
+    }))
+
     fb.RenderNotebook.from_project().build()
 
-    for page in ["first_page", "second_page"]:
-        html = Path(f"_display/{page}.html").read_text()
-        assert "on-this-page" in html
+    for page, expected in (
+        (first, [(first, "First paragraph."),
+                 (Path("fragment.qmd"), "Included paragraph.")]),
+        (second, [(second, "Second paragraph.")]),
+    ):
+        root = fb.lxml_html.parse(
+            fb.DISPLAY_DIR / page.with_suffix(".html")
+        ).getroot()
+        assert root.get_element_by_id("on-this-page") is not None
+        entries = json.loads(root.get_element_by_id("pydifft-line-map").text)
+        for (path, source, positions), (qmd, prose) in zip(
+            entries, expected, strict=True
+        ):
+            block = root.find("body")
+            for index in path:
+                block = [child for child in block
+                         if isinstance(child.tag, str)][index]
+            assert block.tag == "p"
+            assert block.text_content() == prose
+            assert source == str(qmd.resolve())
+            assert positions == [[0, 3]]
 
 
 def test_incremental_navigation_only_rewrites_affected_pages(fb, monkeypatch):
