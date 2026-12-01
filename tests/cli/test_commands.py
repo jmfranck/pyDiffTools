@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from lxml import html
 import pytest
 from pydifftools import command_line, continuous, outline
 from pydifftools.continuous import run_pandoc, confirm_restore_comment_filter
@@ -1419,6 +1420,110 @@ def test_run_pandoc_renders_author_tags_and_divs_with_header_color(tmp_path):
     assert "--comment-accent-background-color: #f9e9f4" in html_content
     assert 'class="comment-left"' in html_content
     assert "comments_author_colors.css" in html_content
+
+
+@pytest.mark.parametrize("list_tag", ["none", "ul", "ol"])
+@pytest.mark.parametrize("paragraph_count", [1, 2])
+@pytest.mark.parametrize(
+    "before", ["\n", "\n\n"], ids=["before-tight", "before-blank"]
+)
+@pytest.mark.parametrize(
+    "start", ["\n", "\n\n"], ids=["start-tight", "start-blank"]
+)
+@pytest.mark.parametrize("end", ["\n", "\n\n"], ids=["end-tight", "end-blank"])
+@pytest.mark.parametrize(
+    "after", [" ", "\n", "\n\n"],
+    ids=["after-same-line", "after-tight", "after-blank"],
+)
+def test_run_pandoc_keeps_jfcom_content_in_the_bubble(
+    tmp_path, monkeypatch, list_tag, paragraph_count, before, start, end, after
+):
+    paragraphs = ["First comment paragraph.", "Second comment paragraph."][
+        :paragraph_count
+    ]
+    items = ["First comment item.", "Second comment item."]
+    comment = "\n\n".join(paragraphs)
+    if list_tag != "none":
+        markers = ["3.", "4."] if list_tag == "ol" else ["-", "-"]
+        comment += "\n\n" + "\n".join(
+            f"{marker} {item}" for marker, item in zip(markers, items)
+        )
+    source = tmp_path / "notes.md"
+    output = tmp_path / "notes.html"
+    source.write_text(
+        "---\nJFcolor: '#d455aa'\n---\n\n"
+        f"Manuscript before.{before}<JFcom>{start}{comment}{end}</JFcom>"
+        f"{after}Manuscript after.\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    run_pandoc(str(source), str(output))
+
+    body = html.parse(str(output)).find("body")
+    bubbles = body.xpath('.//*[@data-comment-author="JF"]')
+    assert len(bubbles) == 1
+    bubble = bubbles[0]
+    expected = paragraphs + (items if list_tag != "none" else [])
+    assert " ".join(bubble.text_content().split()) == " ".join(expected)
+    assert bubble.xpath(".//p/text()") == (
+        paragraphs if bubble.tag == "div" else []
+    )
+    assert [node.tag for node in bubble.xpath(".//ol | .//ul")] == (
+        [list_tag] if list_tag != "none" else []
+    )
+    if list_tag != "none":
+        assert [node.text_content() for node in bubble.xpath(".//li")] == items
+    if list_tag == "ol":
+        assert bubble.find("ol").get("start") == "3"
+
+    bubble.drop_tree()
+    assert " ".join(body.text_content().split()) == (
+        "Manuscript before. Manuscript after."
+    )
+    assert [
+        " ".join(p.text_content().split())
+        for p in body.xpath(".//p[normalize-space()]")
+    ] == (
+        ["Manuscript before. Manuscript after."]
+        if before == "\n" and after != "\n\n"
+        else ["Manuscript before.", "Manuscript after."]
+    )
+
+
+@pytest.mark.parametrize("mode", ["default", "margin", "none"])
+def test_run_pandoc_rescans_after_jfcom_list(tmp_path, monkeypatch, mode):
+    source = tmp_path / "notes.md"
+    output = tmp_path / "notes.html"
+    source.write_text(
+        "---\nJFcolor: '#d455aa'\n---\n\n"
+        "<JFcom>\n  First note.\n\n  - List item.\n</JFcom>\n"
+        "Manuscript before.\n<JFcom>\n  Second note.\n\n"
+        "  Second paragraph.\n</JFcom>\n"
+        "<JFcom>\n  Third note.\n\n  Third paragraph.\n</JFcom>\n"
+        "Manuscript after.\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    run_pandoc(
+        str(source), str(output), comments_to_margin=mode == "margin",
+        no_comments=mode == "none",
+    )
+
+    body = html.parse(str(output)).find("body")
+    bubbles = body.xpath('.//*[@data-comment-author="JF"]')
+    assert [" ".join(node.text_content().split()) for node in bubbles] == (
+        [] if mode == "none" else [
+            "First note. List item.",
+            "Second note. Second paragraph.",
+            "Third note. Third paragraph.",
+        ]
+    )
+    for bubble in bubbles:
+        bubble.drop_tree()
+    assert [
+        " ".join(p.text_content().split()) for p in body.xpath(".//p")
+    ] == [
+        "Manuscript before. Manuscript after.",
+    ]
+    assert not body.xpath(".//jfcom")
 
 
 def test_no_comments_filter_removes_author_tags_and_blocks(tmp_path):

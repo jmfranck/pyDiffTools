@@ -106,7 +106,8 @@ local function split_block_at_closer(block, close_tag)
     return false, nil, pandoc.List()
   end
 
-  if block.t == "BulletList" then
+  -- A closing tag on the next line can be a lazy continuation of either list.
+  if block.t == "BulletList" or block.t == "OrderedList" then
     local before_items = pandoc.List()
     local after_blocks = pandoc.List()
 
@@ -139,7 +140,11 @@ local function split_block_at_closer(block, close_tag)
 
           local before_block = nil
           if #before_items > 0 then
-            before_block = pandoc.BulletList(before_items)
+            if block.t == "OrderedList" then
+              before_block = pandoc.OrderedList(before_items, block.listAttributes)
+            else
+              before_block = pandoc.BulletList(before_items)
+            end
           end
           return true, before_block, after_blocks
         else
@@ -250,9 +255,9 @@ end
 
 function Blocks(blocks)
   local out = pandoc.List()
-  local i, n = 1, #blocks
+  local i = 1
 
-  while i <= n do
+  while i <= #blocks do
     local spec, before_open, after_open = detect_block_opener(blocks[i])
 
     if not spec then
@@ -263,12 +268,6 @@ function Blocks(blocks)
         i = i + 1
       end
     else
-      local inserted_before_open = false
-      if before_open then
-        out:insert(before_open)
-        inserted_before_open = true
-      end
-
       local j = i + 1
       local found = false
       local after_close_blocks = pandoc.List()
@@ -283,7 +282,7 @@ function Blocks(blocks)
         end
       end
 
-      while (not found) and j <= n do
+      while (not found) and j <= #blocks do
         local is_close, _, after_close_candidate =
           strip_block_closer(blocks[j], spec.close)
         if is_close then
@@ -295,33 +294,33 @@ function Blocks(blocks)
       end
 
       if found then
-        if inserted_before_open and #after_close_blocks > 0 then
-          if para_like_t(out[#out]) and para_like_t(after_close_blocks[1]) then
-            local merged_inlines = pandoc.List()
-            for k = 1, #out[#out].content do
-              merged_inlines:insert(out[#out].content[k])
-            end
-            if #merged_inlines > 0 then
-              merged_inlines:insert(pandoc.Space())
-            end
-            for k = 1, #after_close_blocks[1].content do
-              merged_inlines:insert(after_close_blocks[1].content[k])
-            end
-            out[#out] = clone_para_like(out[#out], merged_inlines)
-            after_close_blocks:remove(1)
-          end
+        if before_open and para_like_t(after_close_blocks[1]) then
+          local merged_inlines = pandoc.List(before_open.content)
+          merged_inlines:insert(pandoc.Space())
+          merged_inlines:extend(after_close_blocks[1].content)
+          after_close_blocks[1] = clone_para_like(before_open, merged_inlines)
+        elseif before_open then
+          out:insert(before_open)
         end
 
-        for after_index = 1, #after_close_blocks do
-          local trailing = after_close_blocks[after_index]
-          -- Prose extracted from a tight list needs its own paragraph.
-          if blocks[j].t == "BulletList" and trailing.t == "Plain" then
-            out:insert(pandoc.Para(trailing.content))
-          elseif not (trailing.t == "Div" and has_comment_class(trailing)) then
-            out:insert(trailing)
+        -- {{{ Rescan text extracted after the closer for another opener.
+        -- Pandoc can put the closer, manuscript prose, and the next opener
+        -- in the same paragraph or list item. Reuse the closer's slot.
+        local closer_type = blocks[j].t
+        for index = #after_close_blocks, 1, -1 do
+          local trailing = after_close_blocks[index]
+          if trailing.t == "Plain"
+            and (closer_type == "BulletList" or closer_type == "OrderedList") then
+            trailing = pandoc.Para(trailing.content)
+          end
+          if index == #after_close_blocks then
+            blocks[j] = trailing
+          else
+            blocks:insert(j, trailing)
           end
         end
-        i = j + 1
+        i = #after_close_blocks > 0 and j or j + 1
+        -- }}}
       else
         out:insert(blocks[i])
         i = i + 1

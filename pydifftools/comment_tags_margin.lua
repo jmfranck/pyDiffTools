@@ -207,7 +207,8 @@ local function split_block_at_closer(block, close_tag)
   end
 
   -- Handle list blocks where the closer can appear inside a list item.
-  if block.t == "BulletList" then
+  -- A closing tag on the next line can be a lazy continuation of either list.
+  if block.t == "BulletList" or block.t == "OrderedList" then
     local before_items = pandoc.List()
     local after_blocks = pandoc.List()
 
@@ -242,7 +243,11 @@ local function split_block_at_closer(block, close_tag)
 
           local before_block = nil
           if #before_items > 0 then
-            before_block = pandoc.BulletList(before_items)
+            if block.t == "OrderedList" then
+              before_block = pandoc.OrderedList(before_items, block.listAttributes)
+            else
+              before_block = pandoc.BulletList(before_items)
+            end
           end
           return true, before_block, after_blocks
         else
@@ -353,9 +358,9 @@ end
 -- Block comments (lists / multi-paragraph inside <comment> ... </comment>)
 function Blocks(blocks)
   local out = pandoc.List()
-  local i, n = 1, #blocks
+  local i = 1
 
-  while i <= n do
+  while i <= #blocks do
     local spec, before_open, after_open = detect_block_opener(blocks[i])
 
     if not spec then
@@ -363,12 +368,6 @@ function Blocks(blocks)
       i = i + 1
     else
       local buf = pandoc.List()
-      local inserted_before_open = false
-      if before_open then
-        -- Keep text before the opener in the main document flow.
-        out:insert(before_open)
-        inserted_before_open = true
-      end
       if after_open then
         -- Everything after the opener belongs inside the bubble body.
         buf:insert(after_open)
@@ -378,7 +377,7 @@ function Blocks(blocks)
       local found = false
       local after_close_blocks = pandoc.List()
 
-      while j <= n do
+      while j <= #blocks do
         local is_close, before_close, after_close_candidate =
           strip_block_closer(blocks[j], spec.close)
         if is_close then
@@ -401,44 +400,53 @@ function Blocks(blocks)
         -- If the comment opens mid-paragraph and closes before trailing prose,
         -- merge the surrounding prose back into one paragraph and place the
         -- anchor inline at the split point so there is no forced line break.
-        if inserted_before_open and #after_close_blocks > 0 then
-          if para_like_t(out[#out]) and para_like_t(after_close_blocks[1]) then
-            local merged_inlines = pandoc.List()
-            for k = 1, #out[#out].content do
-              merged_inlines:insert(out[#out].content[k])
-            end
-            merged_inlines:insert(
-              pandoc.RawInline(
-                "html",
-                '<span class="comment-pin comment-pin-block" data-comment-id="'
-                  .. id .. '"></span>'
-              )
+        if before_open and para_like_t(after_close_blocks[1]) then
+          local merged_inlines = pandoc.List(before_open.content)
+          merged_inlines:insert(
+            pandoc.RawInline(
+              "html",
+              '<span class="comment-pin comment-pin-block" data-comment-id="'
+                .. id .. '"></span>'
             )
-            merged_inlines:insert(pandoc.Space())
-            for k = 1, #after_close_blocks[1].content do
-              merged_inlines:insert(after_close_blocks[1].content[k])
-            end
-            out[#out] = clone_para_like(out[#out], merged_inlines)
+          )
+          merged_inlines:insert(pandoc.Space())
+          merged_inlines:extend(after_close_blocks[1].content)
+          local merged = clone_para_like(before_open, merged_inlines)
+          if detect_block_opener(merged) then
+            after_close_blocks[1] = merged
+          else
+            out:insert(merged)
             after_close_blocks:remove(1)
-            merged_with_inline_anchor = true
           end
+          merged_with_inline_anchor = true
         end
 
         if not merged_with_inline_anchor then
+          if before_open then
+            out:insert(before_open)
+          end
           out:insert(make_block_anchor(id))
         end
         out:insert(make_block_overlay(spec.side, id, buf, spec))
 
-        -- Keep trailing content after the closer in main flow.
-        for after_index = 1, #after_close_blocks do
-          local trailing = after_close_blocks[after_index]
-          -- Prose extracted from a tight list needs its own paragraph.
-          if blocks[j].t == "BulletList" and trailing.t == "Plain" then
+        -- {{{ Rescan text extracted after the closer for another opener.
+        -- Pandoc can put the closer, manuscript prose, and the next opener
+        -- in the same paragraph or list item. Reuse the closer's slot.
+        local closer_type = blocks[j].t
+        for index = #after_close_blocks, 1, -1 do
+          local trailing = after_close_blocks[index]
+          if trailing.t == "Plain"
+            and (closer_type == "BulletList" or closer_type == "OrderedList") then
             trailing = pandoc.Para(trailing.content)
           end
-          out:insert(trailing)
+          if index == #after_close_blocks then
+            blocks[j] = trailing
+          else
+            blocks:insert(j, trailing)
+          end
         end
-        i = j + 1
+        i = #after_close_blocks > 0 and j or j + 1
+        -- }}}
       else
         -- unmatched opener: preserve original block
         out:insert(blocks[i])

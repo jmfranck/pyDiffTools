@@ -15,6 +15,11 @@
       "mode": "margin",
       "path": "pydifftools/comment_tags_margin.lua"
     },
+    "382e2a7f8659ff9c9aef0f4cd135a095792792c957ad79c047f9b6509a6db38d": {
+      "commit": "9ffd1565bd3adc19af33f8bf567828c7267b5a2a",
+      "mode": "margin",
+      "path": "pydifftools/comment_tags_margin.lua"
+    },
     "54ab119b5a0868f5349bdf224ec134be59c81b925e7d35b6a1d9173eca2671fa": {
       "commit": "308647bb0cd7dc153c945703862503eea6a3da9b",
       "mode": "margin",
@@ -27,6 +32,11 @@
     },
     "5ffa678cca561170bdaa83ae0d06d6197f3781cb4be01033a5d6c03c4dbcedc3": {
       "commit": "268d61dac16384984a395bef0067100ac763cb3d",
+      "mode": "none",
+      "path": "pydifftools/comment_tags_no_comments.lua"
+    },
+    "994013dfeba06829a1576458c0725246851fa2d55b5ed07980116b8f15579eb5": {
+      "commit": "9ffd1565bd3adc19af33f8bf567828c7267b5a2a",
       "mode": "none",
       "path": "pydifftools/comment_tags_no_comments.lua"
     },
@@ -52,6 +62,11 @@
     },
     "deea0b807c92875c8a450875ac10a7df841ffa76350f320140ee1dcb5c1445fb": {
       "commit": "73d51e080667e0b4cf8a13146a615e2866207e04",
+      "mode": "default",
+      "path": "pydifftools/comment_tags.lua"
+    },
+    "ed7164cd40b496615d003b7ebb68712f37942549ffce84c73b99597fdae37533": {
+      "commit": "9ffd1565bd3adc19af33f8bf567828c7267b5a2a",
       "mode": "default",
       "path": "pydifftools/comment_tags.lua"
     },

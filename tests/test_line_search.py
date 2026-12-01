@@ -80,12 +80,13 @@ def test_qmdb_map_keeps_included_file_identity(tmp_path):
 
 
 @pytest.mark.parametrize("filter_suffix", ["", "_margin", "_no_comments"])
-def test_line_map_after_comment_list(tmp_path, filter_suffix):
+@pytest.mark.parametrize("list_marker", ["-", "3."])
+def test_line_map_after_comment_list(tmp_path, filter_suffix, list_marker):
     if not shutil.which("pandoc"):
         pytest.skip("pandoc is unavailable")
     source = tmp_path / "notes.md"
     original = (
-        "<comment>\nAn aside.\n\n- A list item.\n</comment>\n"
+        f"<comment>\nAn aside.\n\n{list_marker} A list item.\n</comment>\n"
         "First line of the manuscript.\nSecond line of the manuscript.\n"
     )
     source.write_text(original)
