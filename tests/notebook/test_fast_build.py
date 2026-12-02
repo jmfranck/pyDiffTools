@@ -371,8 +371,10 @@ def test_included_notebook_keeps_rerun_script_in_final_page(fb, tmp_path):
     assert html.count('class="pydifft-source"') == 2
     assert html.count('id="pydifft-rerun-script"') == 1
     assert fb.RERUN_ENDPOINT in html
+    page.write_text(html.replace('"Rebuild all"', '"Old menu action"'))
     fb.postprocess_html(page, build_dir, display_dir)
     assert page.read_text().count('id="pydifft-rerun-script"') == 1
+    assert '"Rebuild all"' in page.read_text()
 
 
 def test_notebook_source_display_modes(fb, tmp_path):
@@ -1105,6 +1107,96 @@ def test_build_forwards_rerun_cells_to_notebook_execution(fb, monkeypatch):
     monkeypatch.setattr(fb, "execute_code_blocks", execute)
     fb.RenderNotebook.from_project().build(rerun_cells={("a.qmd", 2)})
     assert seen == [{("a.qmd", 2)}]
+
+
+def test_rerun_shows_pending_until_fresh_output_is_published(fb, monkeypatch):
+    Path("_quarto.yml").write_text("project:\n  render: [rerun.qmd]\n")
+    Path("rerun.qmd").write_text(
+        "```{python}\nprint('first')\n```\n\n"
+        "```{python}\nprint('second')\n```\n\n"
+        "```{python}\n%reset -f\nprint('third')\n```\n"
+    )
+    rerun = {("rerun.qmd", 2)}
+    pandoc_preview = threading.Event()
+
+    def execute(blocks, rerun_cells, **_kwargs):
+        assert rerun_cells in ((), rerun)
+        if rerun_cells:
+            assert pandoc_preview.wait(10)
+        codes = {
+            (src, idx): code
+            for src, cells in blocks.items()
+            for idx, (code, *_) in enumerate(cells, 1)
+        }
+        version = "NEW" if rerun_cells else "OLD"
+        return {
+            key: f"<pre>{version}_{key[1]}</pre>" if key[1] < 3
+            else "<pre>OTHER_GROUP</pre>"
+            for key in codes
+        }, codes
+
+    monkeypatch.setattr(fb, "execute_code_blocks", execute)
+    graph = fb.RenderNotebook.from_project()
+    graph.build()
+    page = Path("_display/rerun.html")
+    assert "OLD_2" in page.read_text()
+    previews = []
+
+    def refresh():
+        previews.append(page.read_text())
+        if graph.nodes["rerun.qmd"].pandoc_finished:
+            pandoc_preview.set()
+
+    graph.build(
+        refresh_callback=refresh,
+        rerun_cells=rerun,
+    )
+
+    assert len(previews) >= 3
+    for preview in previews[:2]:
+        assert preview.count("Running notebook rerun.qmd...") == 2
+    for preview in previews:
+        assert "OLD_" not in preview
+        assert "OTHER_GROUP" in preview
+    assert "Running notebook" not in previews[-1]
+    assert "NEW_1" in previews[-1]
+    assert "NEW_2" in previews[-1]
+
+
+def test_rebuild_all_reruns_notebooks_on_current_page(fb, monkeypatch):
+    Path("_quarto.yml").write_text(
+        "project:\n  render: [page.qmd, other.qmd]\n"
+    )
+    Path("page.qmd").write_text(
+        "{{< include included.qmd >}}\n\n"
+        "{{< include included.qmd >}}\n\n"
+        "```{python}\nprint('page')\n```\n"
+    )
+    Path("included.qmd").write_text("```{python}\nprint('child')\n```\n")
+    Path("other.qmd").write_text("```{python}\nprint('other')\n```\n")
+    reruns = []
+
+    def execute(blocks, rerun_cells, **_kwargs):
+        if rerun_cells:
+            reruns.append((set(blocks), rerun_cells))
+        codes = {(src, 1): cells[0][0] for src, cells in blocks.items()}
+        version = "NEW" if rerun_cells else "OLD"
+        return {
+            key: f"<pre>{version} {key[0]}</pre>" for key in codes
+        }, codes
+
+    monkeypatch.setattr(fb, "execute_code_blocks", execute)
+    graph = fb.RenderNotebook.from_project()
+    graph.build()
+    graph.build(rerun_page="page.qmd")
+
+    assert reruns == [
+        ({"page.qmd", "included.qmd"}, {("page.qmd", 1), ("included.qmd", 1)})
+    ]
+    html = Path("_display/page.html").read_text()
+    assert html.count("NEW included.qmd") == 2
+    assert "NEW page.qmd" in html
+    assert "OLD other.qmd" in Path("_display/other.html").read_text()
 
 
 def test_tree_shows_notebook_cell_states_on_source_line(fb):

@@ -409,10 +409,11 @@ def test_second_qmdb_takes_next_ports_and_accepts_rebuild(
 
     class Machine:
         nodes = {"doc.qmd": object()}
+        render_files = ["preview/my doc.qmd"]
 
         def build(self, **kwargs):
             build_calls.append(kwargs)
-            if "rerun_cells" in kwargs:
+            if "rerun_cells" in kwargs or "rerun_page" in kwargs:
                 built.set()
 
     def fake_http_server(address, handler):
@@ -448,6 +449,17 @@ def test_second_qmdb_takes_next_ports_and_accepts_rebuild(
             handler.do_POST()
             assert responses == [202]
             assert built.wait(timeout=2)
+            built.clear()
+            handler.send_error = responses.append
+            for page, status in [
+                ("preview/my%20doc.html", 202), ("unrendered.html", 400)
+            ]:
+                body = json.dumps({"page": page}).encode()
+                handler.headers["Content-Length"] = str(len(body))
+                handler.rfile = io.BytesIO(body)
+                handler.do_POST()
+                assert responses[-1] == status
+            assert built.wait(timeout=2)
             handler.path = fast_build.SOURCE_JUMP_ENDPOINT
             for source, status in [
                 ("doc.qmd", 204), ("../outside.qmd", 400),
@@ -458,7 +470,6 @@ def test_second_qmdb_takes_next_ports_and_accepts_rebuild(
                 }).encode()
                 handler.headers["Content-Length"] = str(len(body))
                 handler.rfile = io.BytesIO(body)
-                handler.send_error = responses.append
                 handler.do_POST()
                 assert responses[-1] == status
             assert jumps == [(tmp_path / "doc.qmd", 2)]
@@ -509,7 +520,8 @@ def test_second_qmdb_takes_next_ports_and_accepts_rebuild(
     ).close()
     (rerun,) = [call for call in build_calls if "rerun_cells" in call]
     assert rerun["rerun_cells"] == {("doc.qmd", 2)}
-    assert rerun["changed_paths"] == [tmp_path / "doc.qmd"]
+    (rerun_page,) = [call for call in build_calls if "rerun_page" in call]
+    assert rerun_page["rerun_page"] == "preview/my doc.qmd"
 
 
 def test_registry_routes_only_matching_source(tmp_path, monkeypatch):

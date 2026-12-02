@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import unquote
 import threading
 import shutil
 import queue
@@ -88,32 +89,46 @@ RERUN_SCRIPT = """
     e.preventDefault();
     e.stopImmediatePropagation();
     menu = document.createElement("div");
-    menu.textContent = "Rebuild";
     menu.style.cssText = "position:fixed;z-index:2147483647;"
+      + "display:flex;flex-direction:column;"
       + "background:#fff;color:#000;border:1px solid #888;"
-      + "box-shadow:2px 2px 6px rgba(0,0,0,.3);padding:4px 16px;"
-      + "font:14px sans-serif;cursor:pointer;"
-      + "left:" + e.clientX + "px;top:" + e.clientY + "px";
-    menu.addEventListener("click", function (event) {
-      event.stopPropagation();
-      closeMenu();
-      fetch("%s", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          src: cell.getAttribute("data-script"),
-          idx: parseInt(cell.getAttribute("data-index"), 10)
-        })
-      }).then(function (response) {
-        if (!response.ok) {
-          throw new Error("server answered " + response.status);
-        }
-        summary.textContent = "SOURCE (rebuilding\\u2026)";
-      }).catch(function (error) {
-        alert("Rebuild needs the running qmdb server: " + error.message);
+      + "box-shadow:2px 2px 6px rgba(0,0,0,.3);";
+    function addAction(label, request) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.style.cssText = "text-align:left;padding:4px 16px;"
+        + "background:white;border:0;cursor:pointer;font:14px sans-serif;";
+      button.addEventListener("click", function (event) {
+        event.stopPropagation();
+        closeMenu();
+        fetch("%s", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(request)
+        }).then(function (response) {
+          if (!response.ok) {
+            throw new Error("server answered " + response.status);
+          }
+          summary.textContent = "SOURCE (rebuilding\\u2026)";
+        }).catch(function (error) {
+          alert("Rebuild needs the running qmdb server: " + error.message);
+        });
       });
+      menu.appendChild(button);
+    }
+    addAction("Rebuild", {
+      src: cell.getAttribute("data-script"),
+      idx: parseInt(cell.getAttribute("data-index"), 10)
+    });
+    addAction("Rebuild all", {
+      page: window.location.pathname.slice(1)
     });
     document.body.appendChild(menu);
+    menu.style.left =
+      Math.min(e.clientX, innerWidth - menu.offsetWidth) + "px";
+    menu.style.top =
+      Math.min(e.clientY, innerHeight - menu.offsetHeight) + "px";
   });
   document.addEventListener("click", closeMenu);
   document.addEventListener("keydown", function (e) {
@@ -762,7 +777,7 @@ class RenderNotebook:
         # display tree that the web server presents.
         postprocess_html(dest_html, BUILD_DIR, DISPLAY_DIR)
 
-    def _substitute_available_outputs(self, paths):
+    def _substitute_available_outputs(self, paths, *, only_cells=None):
         for path in paths:
             html_file = (BUILD_DIR / path).with_suffix(".html")
             if html_file.exists():
@@ -771,6 +786,7 @@ class RenderNotebook:
                     self.notebook_outputs,
                     self.notebook_code_map,
                     code_display=self.code_display,
+                    only_cells=only_cells,
                 )
 
     def update_display_targets(self, display_targets):
@@ -874,6 +890,7 @@ class RenderNotebook:
         code=None,
         cached=False,
         refresh_callback,
+        preview=True,
     ):
         """Consume a notebook worker event and drive resulting transitions."""
         with self._lock:
@@ -896,7 +913,7 @@ class RenderNotebook:
                     self._mark_staged(src)
                     self.print_tree_status()
                     self.publish_ready_targets(targets, refresh_callback)
-                else:
+                elif preview:
                     self.preview_targets(targets, refresh_callback)
             self.print_tree_status()
 
@@ -1004,6 +1021,7 @@ class RenderNotebook:
         changed_paths=None,
         refresh_callback=None,
         rerun_cells=(),
+        rerun_page=None,
     ):
         """Reconcile the project and drive every affected node to display."""
         if self.code_display not in CODE_DISPLAY_MODES:
@@ -1069,7 +1087,16 @@ class RenderNotebook:
                     anchors[key] = (anchor_target, text)
 
         # }}}
-        changed = set()
+        # A rendered page can contain notebooks from multiple included QMDs.
+        if rerun_page is not None:
+            rerun_cells = {
+                (node.path, idx)
+                for node in self.nodes.values()
+                if rerun_page in node.required_display_targets
+                for notebook in node.notebooks
+                for idx in notebook["cell_indices"]
+            }
+        changed = {src for src, _ in rerun_cells}
         config_changed = False
         for path in changed_paths or []:
             candidate = Path(path)
@@ -1104,6 +1131,30 @@ class RenderNotebook:
         # {{{ prepare staged QMD and notebook work
         code_blocks = mirror_and_modify(build_files, anchors, self.roots)
 
+        # {{{ Show pending output on the first refresh of an explicit rerun
+        # Rebuild reruns the entire kernel group. Cached output and completion
+        # states from that group are stale before Pandoc or Jupyter starts.
+        # Defer further previews until those fragments have their placeholders.
+        rerun_pandoc = set()
+        if rerun_cells:
+            for src in code_blocks:
+                pending = set()
+                for notebook in self.nodes[src].notebooks:
+                    cells = {(src, idx) for idx in notebook["cell_indices"]}
+                    if cells.isdisjoint(rerun_cells):
+                        continue
+                    notebook["states"] = [PENDING_CELL] * len(cells)
+                    notebook["stamp"] = None
+                    pending.update(cells)
+                if pending:
+                    rerun_pandoc.add(src)
+                    for cell in pending:
+                        self.notebook_outputs.pop(cell, None)
+                    self._substitute_available_outputs(
+                        {src}, only_cells=pending
+                    )
+        # }}}
+
         def notebook_callback(
             src,
             notebook_index,
@@ -1123,6 +1174,7 @@ class RenderNotebook:
                 code=code,
                 cached=cached,
                 refresh_callback=refresh_callback,
+                preview=not rerun_pandoc,
             )
 
         notebook_executor = None
@@ -1177,6 +1229,7 @@ class RenderNotebook:
                             self.print_tree_status()
                             raise
                         self.pandoc_completed(path)
+                        rerun_pandoc.discard(path)
                         self.print_tree_status()
                         node = self.nodes[path]
                         if node.phase == RenderPhase.STAGED:
@@ -1184,7 +1237,10 @@ class RenderNotebook:
                                 node.required_display_targets,
                                 refresh_callback,
                             )
-                        elif node.phase == RenderPhase.STAGING:
+                        elif (
+                            node.phase == RenderPhase.STAGING
+                            and not rerun_pandoc
+                        ):
                             self.preview_targets(
                                 node.required_display_targets,
                                 refresh_callback,
@@ -2235,7 +2291,9 @@ def _ensure_rerun_script(root):
     """Attach the handler to the document that actually shows SOURCE."""
     if not root.xpath('//details[@class="pydifft-source"]/summary'):
         return
-    if root.xpath('//script[@id="pydifft-rerun-script"]'):
+    if scripts := root.xpath('//script[@id="pydifft-rerun-script"]'):
+        # Cached staged HTML can carry a handler from an older version.
+        scripts[0].text = RERUN_SCRIPT
         return
     head = root.find("head")
     if head is None:
@@ -2432,6 +2490,8 @@ def substitute_code_placeholders(
     outputs: dict[tuple[str, int], str],
     codes: dict[tuple[str, int], str],
     code_display: str = CODE_DISPLAY_COLLAPSED,
+    *,
+    only_cells: set[tuple[str, int]] | None = None,
 ) -> None:
     """Replace script placeholders in ``html_path`` using executed outputs and
     embed syntax highlighted source code.
@@ -2458,6 +2518,8 @@ def substitute_code_placeholders(
             idx = int(node.get("data-index", "0"))
         except ValueError:
             idx = 0
+        if only_cells is not None and (src, idx) not in only_cells:
+            continue
         missing_output = (src, idx) not in outputs
         if missing_output:
             html = ""
@@ -2640,7 +2702,7 @@ def watch_and_serve(
                 self.end_headers()
                 return
                 # }}}
-            # {{{ Re-run the notebook behind a right-clicked SOURCE label
+            # {{{ Re-run a notebook group or all notebooks on a preview page
             if self.path != RERUN_ENDPOINT:
                 self.send_error(404)
                 return
@@ -2655,23 +2717,34 @@ def watch_and_serve(
                 if not 0 < length <= 4096:
                     raise ValueError(length)
                 request = json.loads(self.rfile.read(length))
-                src = request["src"]
-                idx = request["idx"]
-                if src not in machine.nodes or not isinstance(idx, int):
-                    raise ValueError(request)
+                if "page" in request:
+                    if not isinstance(request["page"], str):
+                        raise ValueError(request)
+                    page = Path(unquote(request["page"])).with_suffix(
+                        ".qmd"
+                    ).as_posix()
+                    if page not in machine.render_files:
+                        raise ValueError(request)
+                    rebuild = {"rerun_page": page}
+                    print(f"Rebuild requested: all notebooks on {page}")
+                else:
+                    src = request["src"]
+                    idx = request["idx"]
+                    if src not in machine.nodes or not isinstance(idx, int):
+                        raise ValueError(request)
+                    rebuild = {"rerun_cells": {(src, idx)}}
+                    print(f"Rebuild requested: {src} cell {idx}")
             except (ValueError, KeyError, TypeError):
                 self.send_error(400)
                 return
-            print(f"Rebuild requested: {src} cell {idx}")
             threading.Thread(
                 target=serialized_build,
                 kwargs={
                     "webtex": webtex,
-                    "changed_paths": [PROJECT_ROOT / src],
                     "refresh_callback": (
                         refresher.refresh if refresher else None
                     ),
-                    "rerun_cells": {(src, idx)},
+                    **rebuild,
                 },
                 daemon=True,
             ).start()
