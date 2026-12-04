@@ -28,7 +28,9 @@ def test_default_cli_uses_graphical_review(monkeypatch, args):
         pytest.fail("Terminal review requires --terminal")
     ))
     command_line.main(["gd", *args])
-    assert calls == [(("repo", [], [entry]), {"command_args": args})]
+    assert calls == [(
+        ("repo", [], [entry]), {"command_args": args, "show_moves": False},
+    )]
 
 
 def test_graphical_picker_opens_gui_difftool(monkeypatch):

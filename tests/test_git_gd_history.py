@@ -107,7 +107,8 @@ def test_history_pagination_across_branches(tmp_path, monkeypatch, total):
     window.close()
 
 
-def test_history_clicks_and_endpoint(monkeypatch):
+@pytest.mark.parametrize("show_moves", [False, True])
+def test_history_clicks_and_endpoint(monkeypatch, show_moves):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -124,7 +125,10 @@ def test_history_clicks_and_endpoint(monkeypatch):
         history, "build_entries",
         lambda args: (calls.append(args) or args, []),
     )
-    window = history.HistoryWindow("repo", [second, first])
+    window = history.HistoryWindow(
+        "repo", [second, first], show_moves=show_moves,
+    )
+    title = "gd --show-moves" if show_moves else "gd"
     window.show()
     app.processEvents()
     bubble = next(item for item in window.scene.items()
@@ -134,7 +138,8 @@ def test_history_clicks_and_endpoint(monkeypatch):
     QTest.mouseClick(window.view.viewport(), Qt.MouseButton.LeftButton,
                      pos=window.view.mapFromScene(bubble.scenePos()))
     assert calls[-1] == [first.oid]
-    assert window.diff_windows[-1].windowTitle() == "gd aaaaaa"
+    assert window.diff_windows[-1].windowTitle() == f"{title} aaaaaa"
+    assert window.diff_windows[-1].show_moves is show_moves
     # Messages and badge labels survive construction and open the same view.
     for label in ("first", "v1"):
         text = next(item for item in window.text_items
@@ -147,17 +152,19 @@ def test_history_clicks_and_endpoint(monkeypatch):
     window.set_endpoint(second)
     window.open_commit(first)
     assert calls[-1] == [first.oid, second.oid]
-    assert window.diff_windows[-1].windowTitle() == "gd aaaaaa v1"
+    assert window.diff_windows[-1].windowTitle() == f"{title} aaaaaa v1"
+    assert window.diff_windows[-1].show_moves is show_moves
     window.set_endpoint(None)
     window.open_commit(second)
     assert calls[-1] == [second.oid]
-    assert window.diff_windows[-1].windowTitle() == "gd v1"
+    assert window.diff_windows[-1].windowTitle() == f"{title} v1"
     for diff in window.diff_windows:
         diff.close()
     window.close()
 
 
-def test_tree_launches_history(monkeypatch):
+@pytest.mark.parametrize("args", [[], ["--show-moves"]])
+def test_tree_launches_history(monkeypatch, args):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from pydifftools import command_line, git_gd, git_gd_history
 
@@ -171,8 +178,8 @@ def test_tree_launches_history(monkeypatch):
     window = Mock()
     factory = Mock(return_value=window)
     monkeypatch.setattr(git_gd_history, "HistoryWindow", factory)
-    command_line.main(["tree"])
-    factory.assert_called_once_with("repo", [])
+    command_line.main(["tree", *args])
+    factory.assert_called_once_with("repo", [], show_moves=bool(args))
     window.show.assert_called_once()
     assert app is not None
 
@@ -190,7 +197,9 @@ def test_gd_launches_review(monkeypatch, args):
         lambda *args, **kwargs: calls.append((args, kwargs)) or 0,
     )
     assert main(args) == 0
-    assert calls == [(("repo", args, []), {"command_args": args})]
+    assert calls == [(
+        ("repo", args, []), {"command_args": args, "show_moves": False},
+    )]
 
 
 def test_numstat_handles_multiple_paths(monkeypatch):

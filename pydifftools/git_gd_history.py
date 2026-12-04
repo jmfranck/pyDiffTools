@@ -135,9 +135,10 @@ class HistoryView(QGraphicsView):
 
 
 class HistoryWindow(QWidget):
-    def __init__(self, repo_name, commits):
+    def __init__(self, repo_name, commits, *, show_moves=False):
         super().__init__()
         self.repo_name = repo_name
+        self.show_moves = show_moves
         self.endpoint = None
         self.diff_windows = []
         self.text_items = []
@@ -334,13 +335,16 @@ class HistoryWindow(QWidget):
         if self.endpoint is not None:
             args.append(self.endpoint.oid)
             labels.append(self.endpoint.label)
+        if self.show_moves:
+            labels.insert(0, "--show-moves")
         try:
             diff_args, entries = build_entries(args)
         except subprocess.CalledProcessError as exc:
             QMessageBox.critical(self, "gd", str(exc))
             return
         window = DiffWindow(
-            self.repo_name, diff_args, entries, command_args=labels
+            self.repo_name, diff_args, entries, command_args=labels,
+            show_moves=self.show_moves,
         )
         window.setWindowTitle(shlex.join(["gd", *labels]))
         self.diff_windows.append(window)

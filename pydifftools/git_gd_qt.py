@@ -374,10 +374,12 @@ class DiffWindow(QWidget):
         *,
         start_image_scores: bool = True,
         command_args: Sequence[str] | None = None,
+        show_moves: bool = False,
     ):
         super().__init__()
         self.repo_name = repo_name
         self.diff_args = list(diff_args)
+        self.show_moves = show_moves
         self.model = DiffModel(entries)
         self.score_pool = QThreadPool(self)
         self.score_pool.setMaxThreadCount(
@@ -570,7 +572,10 @@ class DiffWindow(QWidget):
         if is_raster_image_entry(entry):
             cmd = build_image_difftool_command(self.diff_args, entry)
         else:
-            cmd = build_difftool_command(self.diff_args, entry)
+            cmd = build_difftool_command(
+                self.diff_args, entry,
+                show_moves=self.show_moves and entry.total != -1,
+            )
 
         try:
             subprocess.Popen(cmd)
@@ -580,12 +585,17 @@ class DiffWindow(QWidget):
             )
 
 
-def launch_review(repo_name, diff_args, entries, *, command_args=None):
+def launch_review(
+    repo_name, diff_args, entries, *, command_args=None, show_moves=False,
+):
     app = QApplication(sys.argv)
     if not entries:
         QMessageBox.information(None, "git gd review", "No changed files.")
         return 0
 
-    win = DiffWindow(repo_name, diff_args, entries, command_args=command_args)
+    win = DiffWindow(
+        repo_name, diff_args, entries, command_args=command_args,
+        show_moves=show_moves,
+    )
     win.show()
     return app.exec()

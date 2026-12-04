@@ -263,6 +263,7 @@ def _build_image_difftool_command(
     ]
 
 
+# also used by: tests/cli/test_commands.py.
 def build_image_difftool_command(
     diff_args: Sequence[str], entry: DiffEntry
 ) -> list[str]:
@@ -282,6 +283,7 @@ def build_image_score_command(
     return _build_image_difftool_command(diff_args, entry, ["--score"])
 
 
+# also used by: tests/test_git_gd_qt.py via its imported name in git_gd_qt.
 def run_image_score(
     diff_args: Sequence[str], entry: DiffEntry
 ) -> tuple[float, float]:
@@ -300,14 +302,34 @@ def run_image_score(
     return float(result["rgb"]), float(result["alpha"])
 
 
+# also used by: tests/test_git_gd_terminal.py.
 def build_difftool_command(
     diff_args: Sequence[str],
     entry: DiffEntry,
     tool_cmd: str | None = None,
+    *,
+    show_moves: bool = False,
 ) -> list[str]:
     tool_name = DIFFTOOL_NAME
     prefix = ["git"]
-    if entry.status == "A" and len(diff_args) <= 1:
+    tool_options = []
+    if show_moves and entry.status not in ("A", "D"):
+        if tool_cmd is None:
+            tool_cmd = configured_difftool_command()
+        fallback = tool_cmd or 'gvim -d -f -- "$LOCAL" "$REMOTE"'
+        if entry.is_rename:
+            fallback = f'MERGED="$REMOTE"; {fallback}'
+        tool_name = "pydifft-gd-moves"
+        prefix.extend([
+            "-c",
+            f"difftool.{tool_name}.cmd="
+            f"{shlex.quote(sys.executable)} -m pydifftools.git_gd_moves "
+            '"$LOCAL" "$REMOTE"; result=$?; '
+            f'if [ "$result" -eq 125 ]; then {fallback}\n'
+            'else exit "$result"; fi',
+        ])
+        tool_options.append("--trust-exit-code")
+    elif entry.status == "A" and len(diff_args) <= 1:
         if tool_cmd is None:
             tool_cmd = configured_difftool_command()
         if tool_cmd is not None:
@@ -347,6 +369,7 @@ def build_difftool_command(
         "difftool",
         f"--tool={tool_name}",
         "--no-prompt",
+        *tool_options,
         "--find-renames",
         *diff_args,
         "--",
@@ -415,10 +438,14 @@ def main(argv: Sequence[str]) -> int:
     args = list(argv)
     option_end = args.index("--") if "--" in args else len(args)
     terminal = "--terminal" in args[:option_end]
-    if terminal:
-        args = [arg for arg in args[:option_end] if arg != "--terminal"] + (
-            args[option_end:]
-        )
+    show_moves = "--show-moves" in args[:option_end]
+    if terminal and show_moves:
+        print("gd: --show-moves requires GVim", file=sys.stderr)
+        return 2
+    args = [
+        arg for arg in args[:option_end]
+        if arg not in ("--terminal", "--show-moves")
+    ] + args[option_end:]
     try:
         diff_args, entries = build_entries(args)
         name = repo_name()
@@ -441,7 +468,9 @@ def main(argv: Sequence[str]) -> int:
                 "the command."
             ) from exc
         raise
-    return launch_review(name, diff_args, entries, command_args=argv)
+    return launch_review(
+        name, diff_args, entries, command_args=argv, show_moves=show_moves,
+    )
 
 
 # also used by: command_line.py's registered command dispatcher.
@@ -451,6 +480,7 @@ def main(argv: Sequence[str]) -> int:
     "With no arguments, review unstaged changes, like git diff.\n"
     "Add --terminal for a colored terminal picker and Vim diffs;\n"
     "images and binary files are skipped in terminal mode.\n"
+    "Add --show-moves for paired move markers in both GVim panes.\n"
     "Use pydifft tree to browse Git history.\n\n"
     "Install the matching git alias automatically with:\n"
     "  pydifft --add_to_git gd\n\n"
@@ -458,12 +488,19 @@ def main(argv: Sequence[str]) -> int:
     "  git config --global alias.gd '!f() { pydifft gd \"$@\"; }; f'\n\n"
     "This command shells out to git difftool --tool=mygvim, so keep\n"
     "difftool.mygvim.cmd configured in your git config.",
-    help={"terminal": "Use a terminal picker and Vim; skip images/binaries."},
+    help={
+        "terminal": "Use a terminal picker and Vim; skip images/binaries.",
+        "show_moves": "Mark moved text in both GVim panes.",
+    },
 )
-def gd(arguments, terminal=False):
+def gd(arguments, terminal=False, show_moves=False):
     """Mirror ``git_gd_qt.py``."""
 
-    return_code = main(["--terminal", *arguments] if terminal else arguments)
+    return_code = main([
+        *(["--terminal"] if terminal else []),
+        *(["--show-moves"] if show_moves else []),
+        *arguments,
+    ])
     if return_code != 0:
         raise SystemExit(return_code)
 
@@ -475,15 +512,18 @@ def gd(arguments, terminal=False):
     "Click a commit to compare it with the working directory;\n"
     "right-click to copy its hash or choose a comparison endpoint.\n\n"
     "Run pydifft --add_to_git tree to install the git tree alias.",
+    help={"show_moves": "Show move markers in GVim for opened comparisons."},
 )
-def tree():
+def tree(show_moves=False):
     """Open the history browser."""
     try:
         from PySide6.QtWidgets import QApplication
         from .git_gd_history import HistoryWindow, load_history
 
         app = QApplication.instance() or QApplication(sys.argv)
-        window = HistoryWindow(repo_name(), load_history())
+        window = HistoryWindow(
+            repo_name(), load_history(), show_moves=show_moves,
+        )
         window.show()
         return_code = app.exec()
     except subprocess.CalledProcessError as exc:

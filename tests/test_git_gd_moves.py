@@ -1,0 +1,176 @@
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+
+import pytest
+
+from pydifftools import command_line, git_gd, git_gd_qt
+from pydifftools.git_gd_moves import annotate_moves, strip_markers
+
+
+STAYED = (
+    "# Heading\n\n"
+    "North east south west up down left right front back.\n"
+)
+MOVED = (
+    "Alpha bravo charlie delta echo foxtrot golf "
+    "[with words hotel indigo juliet kilo lima mike.\n"
+)
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_annotate_moves_preserves_text_and_marks_both_ends(backwards):
+    original = MOVED.replace("with words", "old words").rstrip("\n")
+    edited = MOVED.replace("echo foxtrot", "echo\nfoxtrot")
+    base = original + "\n\n" + STAYED
+    new = STAYED + "\n" + edited
+    if backwards:
+        base = STAYED + "\n" + original + "\n"
+        new = edited + "\n" + STAYED
+    (left, _), (right, ends), balanced = annotate_moves(base, new, "markdown")
+    source = f"[{original} →m00]"
+    target = "[m00→ " + original.replace("echo foxtrot", "echo\nfoxtrot") + "]"
+    assert source in left and target in left
+    assert (left.index(target) < left.index(source)) == backwards
+    assert f"[m00→ {edited.rstrip()}]" in right and "[→m00]" in right
+    assert (right.index("[m00→ ") < right.index("[→m00]")) == backwards
+    assert balanced == {0: False}
+    properties = [
+        dict(lnum=line, col=col, id=id_, length=width)
+        for _, id_, line, col, width in ends
+    ]
+    assert strip_markers(right.encode(), properties, balanced) == new.encode()
+
+
+def test_destination_precedes_adjacent_move_source_in_both_panes():
+    first = "Alpha beta gamma delta epsilon zeta eta theta."
+    second = "Orange purple blue yellow white green black gray."
+    tail = "# Last section\n\nJanuary March April May June July August.\n"
+    base = first + "\n\n" + STAYED + "\n" + second + "\n\n" + tail
+    new = STAYED + "\n" + first + "\n\n" + tail + "\n" + second + "\n"
+    (left, _), (right, _), _ = annotate_moves(base, new, "markdown")
+    assert f"[m00→ {first}]\n\n[{second} →m01]" in left
+    assert f"[m00→ {first}][→m01]\n\n" in right
+
+
+def test_show_moves_dispatch(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(git_gd, "build_entries", lambda args: (
+        calls.append(args) or (["HEAD"], [])
+    ))
+    monkeypatch.setattr(git_gd, "repo_name", lambda: "repo")
+    monkeypatch.setattr(git_gd_qt, "launch_review", lambda *a, **kw: (
+        calls.append(kw) or 0
+    ))
+    args = ["HEAD", "--show-moves", "--", "--show-moves"]
+    command_line.main(["gd", *args])
+    assert calls == [
+        ["HEAD", "--", "--show-moves"],
+        {"command_args": args, "show_moves": True},
+    ]
+    assert git_gd.main(["--terminal", "--show-moves"]) == 2
+    assert "requires GVim" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(shutil.which("vim") is None, reason="needs Vim")
+@pytest.mark.parametrize("mode", ["worktree", "rename", "revisions"])
+@pytest.mark.parametrize("action", ["edit", "markers", "unchanged"])
+def test_git_move_preview_writeback(tmp_path, monkeypatch, mode, action):
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c",
+             "user.email=test@example.com", *args],
+            check=True, capture_output=True,
+        )
+
+    git("init", "-q")
+    intro = "These stable words explain the water near an interface.\n\n"
+    base = intro.replace("water near", "water\nnear") + MOVED + "\n" + STAYED
+    new = intro + STAYED + "\n" + MOVED.rstrip("\n")
+    old_path = Path("old name.md")
+    old_path.write_text(base)
+    git("add", str(old_path))
+    git("commit", "-qm", "base")
+    path = old_path
+    if mode == "rename":
+        path = Path("new name.md")
+        old_path.rename(path)
+    path.write_text(new)
+    if mode == "rename":
+        git("add", "-A")
+    elif mode == "revisions":
+        git("commit", "-qam", "new")
+        path.write_text("unrelated working copy\n")
+
+    editor = tmp_path / "gvim"
+    commands = [
+        "call writefile(readfile(argv(0)), 'opened-left')",
+        "call writefile(readfile(argv(1)), 'opened-right')",
+        "call writefile([string(len(getmatches()))], 'highlight-right')",
+        "1wincmd w",
+        "call writefile([string(len(getmatches()))], 'highlight-left')",
+        "2wincmd w",
+    ]
+    if action == "edit":
+        commands.extend([
+            "call search('with words')", "normal! ea revised", "w",
+        ])
+    if action == "markers":
+        commands.extend([
+            "1wincmd w", "call search('→m00]')", "normal dS",
+            r"call search('\[m00→')", "normal dS", "w",
+            "call writefile(readfile(argv(0)), 'after-left-dS')", "2wincmd w",
+            r"call search('\[→m00')", "normal dS",
+            r"call search('\[m00→')", "normal dS", "w",
+            "call writefile(readfile(argv(1)), 'after-dS')",
+        ])
+    commands.append("qa!")
+    actions = tmp_path / "actions.vim"
+    actions.write_text("scriptencoding utf-8\n" + "\n".join(commands) + "\n")
+    real_gvim = os.environ.get("PYDIFFTOOLS_TEST_GVIM")
+    editor.write_text(
+        "#!/bin/sh\n"
+        "diff=$1; foreground=$2; script=$4; shift 4\n"
+        + (f"exec {shlex.quote(real_gvim)} " if real_gvim else "exec vim -Es ")
+        + '-N -u NONE -i NONE "$diff" "$foreground" -S "$script" '
+        + "-S " + shlex.quote(str(actions))
+        + ' "$@"\n',
+    )
+    editor.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    entry = git_gd.DiffEntry(
+        str(path), 1, 1, status="R080" if mode == "rename" else "M",
+        old_path=str(old_path), new_path=str(path),
+    )
+    diff_args = {
+        "worktree": [], "rename": ["--cached"], "revisions": ["HEAD~", "HEAD"],
+    }[mode]
+    cmd = git_gd.build_difftool_command(diff_args, entry, show_moves=True)
+    cmd[2] = cmd[2].replace("result=$?; ", 'result=$?; cp "$REMOTE" seen; ')
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert Path("opened-left").read_text() == (
+        intro + "[" + MOVED.rstrip() + " →m00]\n\n" + STAYED
+        + "\n[m00→ " + MOVED.rstrip() + "]\n"
+    )
+    assert "[m00→ " in Path("opened-right").read_text()
+    assert "[→m00]" in Path("opened-right").read_text()
+    assert Path("highlight-left").read_text() == "2\n"
+    assert Path("highlight-right").read_text() == "2\n"
+    expected = new.replace("with words", "with revised words") \
+        if action == "edit" else new
+    assert Path("seen").read_text() == expected
+    if action == "markers":
+        assert Path("after-left-dS").read_text() == (
+            intro + MOVED + "\n" + STAYED + "\n" + MOVED
+        )
+        assert Path("after-dS").read_text() == new + "\n"
+    if mode == "revisions":
+        assert path.read_text() == "unrelated working copy\n"
+    else:
+        assert path.read_text() == expected

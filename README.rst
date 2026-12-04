@@ -212,6 +212,8 @@ included are (listed in order of fun/utility):
   or set a commit as the comparison endpoint. The right-click menu can restore
   the working-directory endpoint. Diff window titles show the equivalent
   arguments, preferring tags, then branch names, then six-character hashes.
+  Use ``git tree --show-moves`` to enable move markers in GVim for every
+  comparison opened from the history window.
   Run ``pydifft --add_to_git tree`` to add the matching ``git tree`` alias.
 - ``pydifft gd`` (or ``git gd`` with the alias installed) reviews unstaged
   changes, like bare ``git diff``.
@@ -230,6 +232,11 @@ included are (listed in order of fun/utility):
   retaining the exact command of an existing global ``gd`` alias. If none
   is configured, it installs ``!f() { pydifft gd "$@"; }; f``.
   Configure ``difftool.mygvim.cmd`` for the GUI diff tool.
+  Use ``pydifft gd --show-moves [git diff args...]`` to show paired move
+  markers in both GVim panes. The left pane shows the original text at both
+  the source and the destination, with the destination copy matched to the
+  new text's spacing. Use ``dS`` to remove a marker in either pane. Save
+  edits in the right pane to write them back with the move markers removed.
   Use ``pydifft gd --terminal [git diff args...]`` for a colored terminal
   picker that opens diffs in foreground Vim without GUI configuration.
   Navigate with arrows or ``j``/``k``, press Enter to open a diff, Space to

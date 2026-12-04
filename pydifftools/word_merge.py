@@ -114,6 +114,140 @@ def conflict_views(text):
     return "".join(draft), [tuple(span) for span in spans]
 
 
+def find_moves(old, new, seed=4, min_move=6):
+    """Return disjoint old and new token spans of detected moves."""
+    # {{{ runs of seed-word sequences that occur once in each text
+    counts = {}
+    for which, seq in enumerate((old, new)):
+        for i in range(len(seq) - seed + 1):
+            entry = counts.setdefault(
+                tuple(t[0] for t in seq[i: i + seed]), [0, 0, 0, 0]
+            )
+            entry[which] += 1
+            entry[2 + which] = i
+    runs = []
+    for i, j in sorted(
+        (e[2], e[3]) for e in counts.values() if e[0] == e[1] == 1
+    ):
+        if runs and (i, j) == (runs[-1][0] + runs[-1][2] - seed + 1,
+                               runs[-1][1] + runs[-1][2] - seed + 1):
+            runs[-1][2] += 1
+        else:
+            runs.append([i, j, seed])
+    # }}}
+    # {{{ the heaviest chain of runs in order stays in place; headers
+    #     rarely move, so runs holding one weigh much more
+    best = []
+    for k, (i, j, size) in enumerate(runs):
+        weight = size + 100 * sum(
+            bool(re.fullmatch(r"#{1,6}|\\(?:sub)*section\*?{.*", t[0]))
+            for t in old[i: i + size]
+        )
+        choice = (weight, None)
+        for p in range(k):
+            pi, pj, psize = runs[p]
+            # (neighbouring runs may share a few tokens, e.g. a
+            # blank line)
+            if (pi < i and pj < j and pi + psize < i + seed
+                    and pj + psize < j + seed
+                    and best[p][0] + weight > choice[0]):
+                choice = (best[p][0] + weight, p)
+        best.append(choice)
+    in_place = set()
+    k = max(range(len(runs)), key=lambda q: best[q][0], default=None)
+    while k is not None:
+        in_place.add(k)
+        k = best[k][1]
+    # }}}
+    # {{{ chain moved runs whose sources and targets are both close
+    chains = []
+    for k, (i, j, size) in enumerate(runs):
+        if k in in_place:
+            continue
+        for chain in reversed(chains):
+            gaps = (i - chain[1], j - chain[3])
+            if min(gaps) >= 0 and max(gaps) <= max(4, min(size,
+                                                          chain[5])):
+                chain[1:] = [i + size, chain[2], j + size,
+                             chain[4] + size, size]
+                break
+        else:
+            chains.append([i, i + size, j, j + size, size, size])
+    # }}}
+    # {{{ grow each chain over neighbouring runs of 2+ equal words,
+    #     skipping up to 3 changed words a side, but never into text
+    #     that stays in place
+    fixed = [set(), set()]
+    for k in in_place:
+        i, j, size = runs[k]
+        fixed[0].update(range(i, i + size))
+        fixed[1].update(range(j, j + size))
+    for chain in chains:
+        for step in (-1, 1):
+            while True:
+                for skip_old, skip_new in product(range(4), repeat=2):
+                    # first old/new indices past the skipped words
+                    i = (chain[0] - 1 - skip_old if step < 0
+                         else chain[1] + skip_old)
+                    j = (chain[2] - 1 - skip_new if step < 0
+                         else chain[3] + skip_new)
+                    size = 0
+                    while (0 <= i + step * size < len(old)
+                           and 0 <= j + step * size < len(new)
+                           and i + step * size not in fixed[0]
+                           and j + step * size not in fixed[1]
+                           and old[i + step * size][0]
+                           == new[j + step * size][0]
+                           and old[i + step * size][0] not in BREAKS):
+                        size += 1
+                    if size >= 2:
+                        break
+                else:
+                    break
+                if step < 0:
+                    chain[0] = i - size + 1
+                    chain[2] = j - size + 1
+                else:
+                    chain[1] = i + size
+                    chain[3] = j + size
+                chain[4] += size
+    # }}}
+    # {{{ do not end a move on a scrap of a line (e.g. the "###" of
+    #     the next header) past a meaningful line break
+    for chain in chains:
+        for k in range(chain[1] - 1,
+                       max(chain[0], chain[1] - seed) - 1, -1):
+            if old[k][0] in BREAKS:
+                chain[3] -= chain[1] - k
+                chain[4] -= chain[1] - k
+                chain[1] = k
+                break
+        for k in range(chain[0], min(chain[1], chain[0] + seed)):
+            if old[k][0] in BREAKS:
+                chain[2] += k + 1 - chain[0]
+                chain[4] -= k + 1 - chain[0]
+                chain[0] = k + 1
+                break
+    # }}}
+    # {{{ accept chains that are long, mostly matching, and that land
+    #     away from where they came from: the target falls between
+    #     two stretches of in-place text, and the source must lie
+    #     outside the base text between them
+    spans = []
+    for a, b, c, d, matched, _ in sorted(chains, key=lambda q: -q[4]):
+        low = max((runs[k][0] + runs[k][2] for k in in_place
+                   if runs[k][1] + runs[k][2] <= c), default=0)
+        high = min((runs[k][0] for k in in_place
+                    if runs[k][1] >= d), default=len(old))
+        if matched >= min_move and 2 * matched >= max(b - a, d - c) \
+                and not (a <= high and b >= low) \
+                and not any(a < s[1] and b > s[0]
+                            or c < s[3] and d > s[2] for s in spans):
+            spans.append((a, b, c, d))
+    # }}}
+    return spans
+
+
 # also used by: tests/test_word_merge.py, which checks merges directly.
 def merge_texts(
     base, local, remote, merged=None, filetype="markdown", seed=4,
@@ -422,135 +556,7 @@ def merge_texts(
     pairs = {}
     for side in (1, 2):
         old, new = tokens[0], tokens[side]
-        # {{{ runs of seed-word sequences that occur once in each text
-        counts = {}
-        for which, seq in enumerate((old, new)):
-            for i in range(len(seq) - seed + 1):
-                entry = counts.setdefault(
-                    tuple(t[0] for t in seq[i: i + seed]), [0, 0, 0, 0]
-                )
-                entry[which] += 1
-                entry[2 + which] = i
-        runs = []
-        for i, j in sorted(
-            (e[2], e[3]) for e in counts.values() if e[0] == e[1] == 1
-        ):
-            if runs and (i, j) == (runs[-1][0] + runs[-1][2] - seed + 1,
-                                   runs[-1][1] + runs[-1][2] - seed + 1):
-                runs[-1][2] += 1
-            else:
-                runs.append([i, j, seed])
-        # }}}
-        # {{{ the heaviest chain of runs in order stays in place; headers
-        #     rarely move, so runs holding one weigh much more
-        best = []
-        for k, (i, j, size) in enumerate(runs):
-            weight = size + 100 * sum(
-                bool(re.fullmatch(r"#{1,6}|\\(?:sub)*section\*?{.*", t[0]))
-                for t in old[i: i + size]
-            )
-            choice = (weight, None)
-            for p in range(k):
-                pi, pj, psize = runs[p]
-                # (neighbouring runs may share a few tokens, e.g. a
-                # blank line)
-                if (pi < i and pj < j and pi + psize < i + seed
-                        and pj + psize < j + seed
-                        and best[p][0] + weight > choice[0]):
-                    choice = (best[p][0] + weight, p)
-            best.append(choice)
-        in_place = set()
-        k = max(range(len(runs)), key=lambda q: best[q][0], default=None)
-        while k is not None:
-            in_place.add(k)
-            k = best[k][1]
-        # }}}
-        # {{{ chain moved runs whose sources and targets are both close
-        chains = []
-        for k, (i, j, size) in enumerate(runs):
-            if k in in_place:
-                continue
-            for chain in reversed(chains):
-                gaps = (i - chain[1], j - chain[3])
-                if min(gaps) >= 0 and max(gaps) <= max(4, min(size,
-                                                              chain[5])):
-                    chain[1:] = [i + size, chain[2], j + size,
-                                 chain[4] + size, size]
-                    break
-            else:
-                chains.append([i, i + size, j, j + size, size, size])
-        # }}}
-        # {{{ grow each chain over neighbouring runs of 2+ equal words,
-        #     skipping up to 3 changed words a side, but never into text
-        #     that stays in place
-        fixed = [set(), set()]
-        for k in in_place:
-            i, j, size = runs[k]
-            fixed[0].update(range(i, i + size))
-            fixed[1].update(range(j, j + size))
-        for chain in chains:
-            for step in (-1, 1):
-                while True:
-                    for skip_old, skip_new in product(range(4), repeat=2):
-                        # first old/new indices past the skipped words
-                        i = (chain[0] - 1 - skip_old if step < 0
-                             else chain[1] + skip_old)
-                        j = (chain[2] - 1 - skip_new if step < 0
-                             else chain[3] + skip_new)
-                        size = 0
-                        while (0 <= i + step * size < len(old)
-                               and 0 <= j + step * size < len(new)
-                               and i + step * size not in fixed[0]
-                               and j + step * size not in fixed[1]
-                               and old[i + step * size][0]
-                               == new[j + step * size][0]
-                               and old[i + step * size][0] not in BREAKS):
-                            size += 1
-                        if size >= 2:
-                            break
-                    else:
-                        break
-                    if step < 0:
-                        chain[0] = i - size + 1
-                        chain[2] = j - size + 1
-                    else:
-                        chain[1] = i + size
-                        chain[3] = j + size
-                    chain[4] += size
-        # }}}
-        # {{{ do not end a move on a scrap of a line (e.g. the "###" of
-        #     the next header) past a meaningful line break
-        for chain in chains:
-            for k in range(chain[1] - 1,
-                           max(chain[0], chain[1] - seed) - 1, -1):
-                if old[k][0] in BREAKS:
-                    chain[3] -= chain[1] - k
-                    chain[4] -= chain[1] - k
-                    chain[1] = k
-                    break
-            for k in range(chain[0], min(chain[1], chain[0] + seed)):
-                if old[k][0] in BREAKS:
-                    chain[2] += k + 1 - chain[0]
-                    chain[4] -= k + 1 - chain[0]
-                    chain[0] = k + 1
-                    break
-        # }}}
-        # {{{ accept chains that are long, mostly matching, and that land
-        #     away from where they came from: the target falls between
-        #     two stretches of in-place text, and the source must lie
-        #     outside the base text between them
-        spans = []
-        for a, b, c, d, matched, _ in sorted(chains, key=lambda q: -q[4]):
-            low = max((runs[k][0] + runs[k][2] for k in in_place
-                       if runs[k][1] + runs[k][2] <= c), default=0)
-            high = min((runs[k][0] for k in in_place
-                        if runs[k][1] >= d), default=len(old))
-            if matched >= min_move and 2 * matched >= max(b - a, d - c) \
-                    and not (a <= high and b >= low) \
-                    and not any(a < s[1] and b > s[0]
-                                or c < s[3] and d > s[2] for s in spans):
-                spans.append((a, b, c, d))
-        # }}}
+        spans = find_moves(old, new, seed, min_move)
         # {{{ diff what is left, with each moved span as a placeholder
         old_cut, places = [], []
         new_cut = []
@@ -791,6 +797,85 @@ def merge_texts(
     # }}}
 
 
+# {{{ highlight and remove the brackets around merge markers
+MARKER_SCRIPT = r"""scriptencoding utf-8
+" a merge tag: [L+ [R- [+ [- [L m00→  or [L →m00
+if !exists('s:tag')
+  let s:tag = '\[\%([LR]\=[-+]\|[LR] m\x\+→ \|[LR] →m\x\+\)'
+endif
+
+function! s:Closing(tag) abort
+  if exists('*s:TrackedClose')
+    let closing = s:TrackedClose(a:tag)
+    if closing[0] > 0 || a:tag ==# '['
+      return closing
+    endif
+  endif
+  " searchpair counts nested brackets and, unlike %, ignores quotes
+  return searchpairpos('\[', '', '\]', 'nW') + [1]
+endfunction
+
+" highlight every tag and the "]" that closes it, black on red
+function! s:Mark() abort
+  for id in get(w:, 'merge_marks', [])
+    silent! call matchdelete(id)
+  endfor
+  let w:merge_marks = []
+  let here = getcurpos()
+  call cursor(1, 1)
+  let flags = 'cW'
+  while search(s:tag, flags) > 0
+    let flags = 'W'
+    let [l1, c1] = [line('.'), col('.')]
+    let tag = matchstr(strpart(getline(l1), c1 - 1), '^' . s:tag)
+    let [l2, c2, width] = s:Closing(tag)
+    if l2 > 0
+      call add(w:merge_marks, matchaddpos('MergeMarker',
+            \ [[l1, c1, len(tag)], [l2, c2, width]], 20))
+    endif
+  endwhile
+  call setpos('.', here)
+endfunction
+
+" dS: like a surround delete, but also drops the tag
+function! s:DeleteMergeMarker() abort
+  let here = getcurpos()
+  let flags = 'bcW'
+  while search(s:tag, flags) > 0
+    let flags = 'bW'
+    let [l1, c1] = [line('.'), col('.')]
+    let tag = matchstr(strpart(getline(l1), c1 - 1), '^' . s:tag)
+    let [l2, c2, width] = s:Closing(tag)
+    " the nearest tag whose bracket encloses the cursor
+    if l2 > here[1] || (l2 == here[1] && c2 + width > here[2])
+      " Delete in place so other markers' text properties can follow.
+      call cursor(l2, c2)
+      let chars = strchars(strpart(getline(l2), c2 - 1, width))
+      execute 'normal! "_' . chars . 'x'
+      call cursor(l1, c1)
+      execute 'normal! "_' . strchars(tag) . 'x'
+      call s:Mark()
+      return
+    endif
+  endwhile
+  call setpos('.', here)
+  echo 'no merge marker around the cursor'
+endfunction
+
+highlight MergeMarker guifg=black guibg=red ctermfg=black ctermbg=red
+augroup pydifft_wmerge
+  autocmd!
+  autocmd ColorScheme * highlight MergeMarker
+        \ guifg=black guibg=red ctermfg=black ctermbg=red
+  windo autocmd TextChanged,TextChangedI <buffer> call s:Mark()
+augroup END
+windo call s:Mark()
+windo nnoremap <buffer> <silent> dS :call <SID>DeleteMergeMarker()<CR>
+1wincmd w
+"""
+# }}}
+
+
 @register_command(
     "word-wise merge of git conflicts, resolved in gvim -d",
     description=(
@@ -871,71 +956,7 @@ def wmerge(arguments):
             for target, content in (
                 (draft_path, draft),
                 (merged_path, proposal),
-                # {{{ dS: a surround-style delete that also drops the tag
-                (script_path, r"""scriptencoding utf-8
-" a merge tag: [L+ [R- [+ [- [L m00→  or [L →m00
-let s:tag = '\[\%([LR]\=[-+]\|[LR] m\x\+→ \|[LR] →m\x\+\)'
-
-" highlight every tag and the "]" that closes it, black on red
-function! s:Mark() abort
-  for id in get(w:, 'merge_marks', [])
-    silent! call matchdelete(id)
-  endfor
-  let w:merge_marks = []
-  let here = getcurpos()
-  call cursor(1, 1)
-  let flags = 'cW'
-  while search(s:tag, flags) > 0
-    let flags = 'W'
-    let [l1, c1] = [line('.'), col('.')]
-    let width = len(matchstr(strpart(getline(l1), c1 - 1), '^' . s:tag))
-    " searchpair counts nested brackets and, unlike %, ignores quotes
-    let [l2, c2] = searchpairpos('\[', '', '\]', 'nW')
-    if l2 > 0
-      call add(w:merge_marks, matchaddpos('MergeMarker',
-            \ [[l1, c1, width], [l2, c2, 1]], 20))
-    endif
-  endwhile
-  call setpos('.', here)
-endfunction
-
-" dS: like a surround delete, but also drops the tag
-function! s:DeleteMergeMarker() abort
-  let here = getcurpos()
-  let flags = 'bcW'
-  while search(s:tag, flags) > 0
-    let flags = 'bW'
-    let [l1, c1] = [line('.'), col('.')]
-    let [l2, c2] = searchpairpos('\[', '', '\]', 'nW')
-    " the nearest tag whose bracket encloses the cursor
-    if l2 > here[1] || (l2 == here[1] && c2 >= here[2])
-      let width = len(matchstr(strpart(getline(l1), c1 - 1), '^' . s:tag))
-      let text = getline(l2)
-      call setline(l2, strpart(text, 0, c2 - 1) . strpart(text, c2))
-      let text = getline(l1)
-      call setline(l1, strpart(text, 0, c1 - 1)
-            \ . strpart(text, c1 - 1 + width))
-      call cursor(l1, c1)
-      call s:Mark()
-      return
-    endif
-  endwhile
-  call setpos('.', here)
-  echo 'no merge marker around the cursor'
-endfunction
-
-highlight MergeMarker guifg=black guibg=red ctermfg=black ctermbg=red
-augroup pydifft_wmerge
-  autocmd!
-  autocmd ColorScheme * highlight MergeMarker
-        \ guifg=black guibg=red ctermfg=black ctermbg=red
-  windo autocmd TextChanged,TextChangedI <buffer> call s:Mark()
-augroup END
-windo call s:Mark()
-windo nnoremap <buffer> <silent> dS :call <SID>DeleteMergeMarker()<CR>
-1wincmd w
-"""),
-                # }}}
+                (script_path, MARKER_SCRIPT),
             ):
                 with open(target, "w", encoding="utf-8", newline="") as fp:
                     fp.write(content)
