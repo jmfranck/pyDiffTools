@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shlex
@@ -7,7 +8,9 @@ import subprocess
 import pytest
 
 from pydifftools import command_line, git_gd, git_gd_qt
-from pydifftools.git_gd_moves import annotate_moves, strip_markers
+from pydifftools.git_gd_moves import (
+    annotate_moves, render, strip_markers, write_back,
+)
 
 
 STAYED = (
@@ -37,6 +40,8 @@ def test_annotate_moves_preserves_text_and_marks_both_ends(backwards):
     assert f"[m00→ {edited.rstrip()}]" in right and "[→m00]" in right
     assert (right.index("[m00→ ") < right.index("[→m00]")) == backwards
     assert balanced == {0: False}
+    # mfs --within-moves relies on the right pane keeping the line numbers.
+    assert right.count("\n") == new.count("\n")
     properties = [
         dict(lnum=line, col=col, id=id_, length=width)
         for _, id_, line, col, width in ends
@@ -76,7 +81,9 @@ def test_show_moves_dispatch(monkeypatch, capsys):
 
 @pytest.mark.skipif(shutil.which("vim") is None, reason="needs Vim")
 @pytest.mark.parametrize("mode", ["worktree", "rename", "revisions"])
-@pytest.mark.parametrize("action", ["edit", "markers", "unchanged"])
+@pytest.mark.parametrize(
+    "action", ["edit", "external", "markers", "unchanged"],
+)
 def test_git_move_preview_writeback(tmp_path, monkeypatch, mode, action):
     monkeypatch.chdir(tmp_path)
 
@@ -113,11 +120,27 @@ def test_git_move_preview_writeback(tmp_path, monkeypatch, mode, action):
         "call writefile([string(len(getmatches()))], 'highlight-right')",
         "1wincmd w",
         "call writefile([string(len(getmatches()))], 'highlight-left')",
+        "call writefile([maparg('<C-f>s', 'n')], 'map-left')",
         "2wincmd w",
+        "call writefile([maparg('<C-f>s', 'n')], 'map-right')",
     ]
     if action == "edit":
         commands.extend([
             "call search('with words')", "normal! ea revised", "w",
+            "call writefile(getline(1, '$'), 'refreshed-right')",
+            f"call writefile(readfile({str(path)!r}, 'b'), 'live-file', 'b')",
+        ])
+    if action == "external":
+        # Like cpb's linter: rewrite the real file while GVim is open.
+        commands.extend([
+            "let s:real = json_decode(join(readfile(fnamemodify(argv(1),"
+            " ':p:h:h') . '/state.json'))).new_path",
+            "call writefile(split(substitute(join(readfile(s:real, 'b'),"
+            " \"\\n\"), 'with words', 'with linted words', ''), \"\\n\","
+            " 1), s:real, 'b')",
+            "for i in range(100) | if search('linted', 'nw') | break | endif"
+            " | sleep 100m | endfor",
+            "call writefile(getline(1, '$'), 'refreshed-right')",
         ])
     if action == "markers":
         commands.extend([
@@ -162,9 +185,23 @@ def test_git_move_preview_writeback(tmp_path, monkeypatch, mode, action):
     assert "[→m00]" in Path("opened-right").read_text()
     assert Path("highlight-left").read_text() == "2\n"
     assert Path("highlight-right").read_text() == "2\n"
-    expected = new.replace("with words", "with revised words") \
-        if action == "edit" else new
+    for pane in ("left", "right"):
+        assert "ForwardSearch()" in Path(f"map-{pane}").read_text()
+    expected = {
+        "edit": new.replace("with words", "with revised words"),
+        "external": new.replace("with words", "with linted words"),
+    }.get(action, new)
     assert Path("seen").read_text() == expected
+    if action == "edit":
+        # Saving refreshes the panes and the file before GVim exits.
+        refreshed = Path("refreshed-right").read_text()
+        assert "[m00→ " in refreshed and "[→m00]" in refreshed
+        assert "with revised words" in refreshed
+        if mode != "revisions":
+            assert Path("live-file").read_text() == expected
+    if action == "external":
+        refreshed = Path("refreshed-right").read_text()
+        assert "[m00→ " in refreshed and "with linted words" in refreshed
     if action == "markers":
         assert Path("after-left-dS").read_text() == (
             intro + MOVED + "\n" + STAYED + "\n" + MOVED
@@ -174,3 +211,58 @@ def test_git_move_preview_writeback(tmp_path, monkeypatch, mode, action):
         assert path.read_text() == "unrelated working copy\n"
     else:
         assert path.read_text() == expected
+
+
+def test_mfs_within_moves_targets_the_real_file(tmp_path, monkeypatch):
+    real = tmp_path / "notes.md"
+    current = (STAYED + "\n" + MOVED).encode()
+    real.write_bytes(current)
+    tmp = tmp_path / "pydifft-gd-moves-x"
+    (tmp / "new").mkdir(parents=True)
+    (tmp / "base").write_bytes((MOVED + "\n" + STAYED).encode())
+    (tmp / "state.json").write_text(json.dumps({"new_path": str(real)}))
+    render(tmp, current)
+    assert "[m00→ " in (tmp / "new" / "notes.md").read_text()
+    sent = []
+
+    def unavailable(*args, **kwargs):
+        raise command_line.ForwardSearchUnavailable(args[0])
+
+    monkeypatch.setattr(command_line, "directory_port", unavailable)
+    monkeypatch.setattr(command_line, "send_forward_search",
+                        lambda address, text: sent.append(json.loads(text)))
+    command_line.main([
+        "mfs", "--within-moves", "4", str(tmp / "new" / "notes.md"),
+    ])
+    assert sent == [{"source": str(real.resolve()), "line": 4}]
+    with pytest.raises(RuntimeError, match="not the right pane"):
+        command_line.mfs(4, str(real), within_moves=True)
+
+
+def test_save_from_a_stale_pane_goes_to_a_recovery_file(tmp_path):
+    real = tmp_path / "notes.md"
+    current = (STAYED + "\n" + MOVED).encode()
+    real.write_bytes(current)
+    tmp = tmp_path / "pydifft-gd-moves-x"
+    (tmp / "new").mkdir(parents=True)
+    (tmp / "base").write_bytes((MOVED + "\n" + STAYED).encode())
+    (tmp / "state.json").write_text(json.dumps({"new_path": str(real)}))
+    render(tmp, current)
+    # cpb lints the file, and the watcher renders generation 2 ...
+    linted = current.replace(b"North", b"Linted north")
+    real.write_bytes(linted)
+    render(tmp, linted)
+    preview = (tmp / "preview").read_bytes()
+    # ... but GVim saves edits made to generation 1.
+    right = tmp / "new" / "notes.md"
+    right.write_bytes(preview.replace(b"Heading", b"Stale heading"))
+    with pytest.raises(SystemExit, match="Saved your edits in") as caught:
+        write_back(tmp, 1)
+    recovery = Path(str(caught.value).rsplit(" ", 1)[1])
+    try:
+        assert b"Stale heading" in recovery.read_bytes()
+    finally:
+        recovery.unlink()
+    assert real.read_bytes() == linted
+    assert right.read_bytes() == preview
+    assert write_back(tmp) is False

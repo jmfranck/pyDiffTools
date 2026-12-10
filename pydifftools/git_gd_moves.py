@@ -1,6 +1,7 @@
 """Git difftool helper for editable, move-annotated GVim previews."""
 
 from codecs import BOM_UTF8
+import fcntl
 import json
 from pathlib import Path
 import re
@@ -211,8 +212,117 @@ def strip_markers(edited, properties, balanced):
     return b"".join(pieces)
 
 
-# also used by: the private Git difftool command via python -m.
+def render(tmp, current):
+    """Write both annotated panes and the Vim properties that mark them."""
+    state = json.loads((tmp / "state.json").read_text())
+    new_name = Path(state["new_path"]).name
+    left = tmp / ("old_" + new_name)
+    right = tmp / "new" / new_name
+    base = (tmp / "base").read_bytes()
+    left.write_bytes(base)
+    right.write_bytes(current)
+    wmatch([str(right), str(left)])
+    (left_text, left_props), (right_text, right_props), balanced = (
+        annotate_moves(
+            left.read_bytes().decode("utf-8-sig"),
+            current.decode("utf-8-sig"),
+            "latex" if new_name.endswith(".tex") else "markdown",
+        )
+    )
+    left.write_bytes((BOM_UTF8 if base.startswith(BOM_UTF8) else b"")
+                     + left_text.encode("utf-8"))
+    preview = (BOM_UTF8 if current.startswith(BOM_UTF8) else b"") + (
+        right_text.encode("utf-8")
+    )
+    right.write_bytes(preview)
+    (tmp / "current").write_bytes(current)
+    (tmp / "preview").write_bytes(preview)
+    (tmp / "move-positions.json").unlink(missing_ok=True)
+    state["balanced"] = {str(n): flag for n, flag in balanced.items()}
+    state["generation"] = state.get("generation", 0) + 1
+    (tmp / "state.json").write_text(json.dumps(state))
+    # {{{ Remember exact source and destination delimiters separately
+    # from the prose. Vim updates the properties as either pane is edited.
+    ids = (r"\%(" + r"\|".join(f"{n:02x}" for n in balanced) + r"\)"
+           if balanced else r"\%^")
+    (tmp / "move-props.vim").write_text(
+        "scriptencoding utf-8\n"
+        + "".join(
+            f"{pane}wincmd w\nsetlocal nofixendofline\n"
+            "call prop_clear(1, line('$'))\n"
+            + "".join(
+                f"call prop_add({line}, {column}, "
+                f"{{'type': 'PydifftMove{kind}', 'id': {id_}, "
+                f"'length': {width}}})\n"
+                for kind, id_, line, column, width in properties
+            )
+            for pane, properties in ((1, left_props), (2, right_props))
+        )
+        + "let g:pydifft_move_tag = "
+        f"'\\[\\%(m{ids}→ \\|→m{ids}\\ze\\]\\|\\)'\n"
+        + "2wincmd w\n",
+        encoding="utf-8",
+    )
+    # }}}
+    # Vim polls this file, so write it last, once everything else is ready.
+    (tmp / "generation").write_text(str(state["generation"]))
+
+
+def write_back(tmp, generation=None):
+    """Copy saved right-pane edits, without move markers, to the new file.
+
+    GENERATION is the rendering the saved buffer was based on; edits to an
+    older rendering go to a recovery file rather than over newer text.
+    Returns True when the new file now holds different text."""
+    state = json.loads((tmp / "state.json").read_text())
+    new_path = Path(state["new_path"])
+    right = tmp / "new" / new_path.name
+    edited = right.read_bytes()
+    preview = (tmp / "preview").read_bytes()
+    if edited == preview:
+        return False
+    current = (tmp / "current").read_bytes()
+    positions = tmp / "move-positions.json"
+    try:
+        if generation not in (None, state["generation"]):
+            raise ValueError(
+                "the file changed on disk after GVim last reloaded this pane"
+            )
+        edited = strip_markers(
+            edited, json.loads(positions.read_bytes())
+            if positions.exists() else [],
+            {int(n): flag for n, flag in state["balanced"].items()},
+        )
+        if edited == current:
+            return False
+        if new_path.read_bytes() != current:
+            raise ValueError("new file changed while GVim was open")
+        new_path.write_bytes(edited)
+    except (OSError, ValueError) as exc:
+        with tempfile.NamedTemporaryFile(
+            prefix="pydifft-gd-edited-", suffix=new_path.suffix,
+            delete=False,
+        ) as recovery:
+            recovery.write(edited)
+        # The edits are safe in the recovery file; let the pane resync.
+        right.write_bytes(preview)
+        raise SystemExit(
+            f"gd: {new_path}: {exc}. Saved your edits in {recovery.name}"
+        ) from None
+    (tmp / "current").write_bytes(edited)
+    return True
+
+
+# also used by: the private Git difftool command via python -m, and by the
+# Vim script below, which runs --refresh each time the right pane is saved.
 def main():
+    if sys.argv[1:2] == ["--refresh"]:
+        tmp = Path(sys.argv[2])
+        with (tmp / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if write_back(tmp, int(sys.argv[3])):
+                render(tmp, (tmp / "current").read_bytes())
+        return
     base_path, new_path = map(Path, sys.argv[1:])
     if not base_path.is_file() or not new_path.is_file():
         raise SystemExit(125)
@@ -221,50 +331,27 @@ def main():
         raise SystemExit(125)
     try:
         base.decode("utf-8")
-        new_text = current.decode("utf-8-sig")
+        current.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise SystemExit(125) from None
 
     with tempfile.TemporaryDirectory(prefix="pydifft-gd-moves-") as tmp:
-        left = Path(tmp) / ("old_" + new_path.name)
-        right = Path(tmp) / "new" / new_path.name
-        right.parent.mkdir()
-        script = Path(tmp) / "gd-moves.vim"
-        positions = Path(tmp) / "move-positions.json"
-        left.write_bytes(base)
-        right.write_bytes(current)
-        wmatch([str(right), str(left)])
-        (left_text, left_props), (right_text, right_props), balanced = (
-            annotate_moves(
-                left.read_bytes().decode("utf-8-sig"), new_text,
-                "latex" if new_path.suffix == ".tex" else "markdown",
-            )
+        tmp = Path(tmp)
+        (tmp / "new").mkdir()
+        (tmp / "base").write_bytes(base)
+        (tmp / "state.json").write_text(
+            json.dumps({"new_path": str(new_path.resolve())})
         )
-        left.write_bytes((BOM_UTF8 if base.startswith(BOM_UTF8) else b"")
-                         + left_text.encode("utf-8"))
-        preview = (BOM_UTF8 if current.startswith(BOM_UTF8) else b"") + (
-            right_text.encode("utf-8")
-        )
-        right.write_bytes(preview)
-        # {{{ Remember exact source and destination delimiters separately
-        # from the prose. Vim updates the properties as either pane is edited.
-        ids = (r"\%(" + r"\|".join(f"{n:02x}" for n in balanced) + r"\)"
-               if balanced else r"\%^")
+        render(tmp, current)
+        script = tmp / "gd-moves.vim"
         script.write_text(
             "scriptencoding utf-8\n"
+            "let s:dir = expand('<sfile>:p:h')\n"
+            f"let s:python = {json.dumps(sys.executable)}\n"
             "call prop_type_add('PydifftMoveStart', {})\n"
             "call prop_type_add('PydifftMoveEnd', {})\n"
-            + "".join(
-                f"{pane}wincmd w\nsetlocal nofixendofline\n"
-                + "".join(
-                    f"call prop_add({line}, {column}, "
-                    f"{{'type': 'PydifftMove{kind}', 'id': {id_}, "
-                    f"'length': {width}}})\n"
-                    for kind, id_, line, column, width in properties
-                )
-                for pane, properties in ((1, left_props), (2, right_props))
-            )
-            + f"let s:tag = '\\[\\%(m{ids}→ \\|→m{ids}\\ze\\]\\|\\)'\n"
+            "execute 'source ' . fnameescape(s:dir . '/move-props.vim')\n"
+            "let s:tag = g:pydifft_move_tag\n"
             + r"""
 function! s:TrackedClose(tag) abort
   if a:tag =~# '^\[→'
@@ -288,42 +375,107 @@ function! s:TrackedClose(tag) abort
   return [0, 0, 0]
 endfunction
 
-function! s:SaveClosings() abort
-  let props = prop_list(1, {'end_lnum': -1, 'types': ['PydifftMoveEnd']})
-  call writefile([json_encode(props)],
-        \ expand('%:p:h:h') . '/move-positions.json')
+" Reload both panes once Python has rendered a newer generation of them.
+" Unsaved edits in the right pane are never discarded: warn instead.
+function! s:Sync(...) abort
+  let generation = str2nr(get(readfile(s:dir . '/generation'), 0, '0'))
+  if generation == s:generation || generation == 0
+    return
+  endif
+  if getbufvar(winbufnr(2), '&modified') || mode() =~# '^[iR]'
+    if s:warned < generation
+      let s:warned = generation
+      echohl WarningMsg
+      echomsg 'gd: the file changed on disk. Undo or :e! to resync;'
+            \ . ' writing now sends your edits to a recovery file.'
+      echohl None
+    endif
+    return
+  endif
+  let s:generation = generation
+  let here = winnr()
+  for pane in [1, 2]
+    execute pane . 'wincmd w'
+    let view = winsaveview()
+    silent edit!
+    call winrestview(view)
+  endfor
+  execute 'source ' . fnameescape(s:dir . '/move-props.vim')
+  let s:tag = g:pydifft_move_tag
+  diffupdate
+  windo call s:Mark()
+  execute here . 'wincmd w'
 endfunction
 
-autocmd BufWritePost <buffer> call s:SaveClosings()
-""" + MARKER_SCRIPT + "\n2wincmd w\n",
+" Write the edits back to the real file, then reload both regenerated panes.
+function! s:Refresh() abort
+  let props = prop_list(1, {'end_lnum': -1, 'types': ['PydifftMoveEnd']})
+  call writefile([json_encode(props)], s:dir . '/move-positions.json')
+  let output = system(shellescape(s:python)
+        \ . ' -m pydifftools.git_gd_moves --refresh ' . shellescape(s:dir)
+        \ . ' ' . s:generation)
+  if v:shell_error
+    echohl ErrorMsg | echomsg trim(output) | echohl None
+    " The edits went to a recovery file; show the restored pane.
+    let s:generation = -1
+  endif
+  call s:Sync()
+endfunction
+
+autocmd BufWritePost <buffer> call s:Refresh()
+let s:generation = str2nr(readfile(s:dir . '/generation')[0])
+let s:warned = s:generation
+call timer_start(500, function('s:Sync'), {'repeat': -1})
+
+" Forward search from either pane. Diff mode binds the cursors, so the right
+" pane's line matches the real file even from the left pane.
+function! s:ForwardSearch() abort
+  let right = win_getid(2)
+  execute '!' . shellescape(s:python, 1)
+        \ . ' -m pydifftools.command_line mfs --within-moves '
+        \ . line('.', right) . ' '
+        \ . shellescape(fnamemodify(bufname(winbufnr(right)), ':p'), 1)
+endfunction
+""" + MARKER_SCRIPT + "\n"
+            "windo nnoremap <buffer> <silent> <C-f>s "
+            ":call <SID>ForwardSearch()<CR>\n"
+            "2wincmd w\n",
             encoding="utf-8",
         )
-        # }}}
-        completed = subprocess.run([
-            "gvim", "-d", "-f", "-S", str(script), "--", str(left), str(right),
+        new_name = new_path.name
+        gvim = subprocess.Popen([
+            "gvim", "-d", "-f", "-S", str(script), "--",
+            str(tmp / ("old_" + new_name)), str(tmp / "new" / new_name),
         ])
-        edited = right.read_bytes()
-        if edited == preview:
-            raise SystemExit(completed.returncode)
-        try:
-            edited = strip_markers(
-                edited, json.loads(positions.read_bytes())
-                if positions.exists() else [], balanced,
-            )
-            if edited != current:
-                if new_path.read_bytes() != current:
-                    raise ValueError("new file changed while GVim was open")
-                new_path.write_bytes(edited)
-        except (OSError, ValueError) as exc:
-            with tempfile.NamedTemporaryFile(
-                prefix="pydifft-gd-edited-", suffix=new_path.suffix,
-                delete=False,
-            ) as recovery:
-                recovery.write(edited)
-            raise SystemExit(
-                f"gd: {new_path}: {exc}. Saved your edits in {recovery.name}"
-            ) from None
-        raise SystemExit(completed.returncode)
+        # {{{ Regenerate the panes whenever something else (an editor after
+        # a forward-search jump, or cpb's linter) changes the new file.
+        # GVim notices the new generation and reloads.
+        signature = None
+        while True:
+            try:
+                returncode = gvim.wait(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                stat = new_path.stat()
+            except OSError:
+                continue  # mid-replacement; check again shortly
+            if (stat.st_ino, stat.st_size, stat.st_mtime_ns) == signature:
+                continue
+            signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            with (tmp / "lock").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    changed = new_path.read_bytes()
+                    if changed != (tmp / "current").read_bytes():
+                        changed.decode("utf-8-sig")
+                        render(tmp, changed)
+                except (OSError, UnicodeDecodeError):
+                    pass
+        # }}}
+        write_back(tmp)
+        raise SystemExit(returncode)
 
 
 if __name__ == "__main__":

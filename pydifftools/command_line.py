@@ -592,10 +592,32 @@ MFS_VIMRC = (
 )
 
 
-@register_command("jump to a Markdown preview by source line and file")
-def mfs(line, file):
+@register_command(
+    "jump to a Markdown preview by source line and file",
+    help={
+        "within_moves": (
+            "FILE is the right pane of a gd --show-moves comparison; jump "
+            "to the same line of the file it was generated from."
+        ),
+    },
+)
+def mfs(line, file, within_moves=False):
     if not re.fullmatch(r"[0-9]+", str(line)) or int(line) < 1:
         raise ValueError("Expected a positive line number. Vimrc: " + MFS_VIMRC)
+    if within_moves:
+        # {{{ swap the move-annotated temp pane for the file it came from
+        # The pane lives at TMP/new/NAME beside TMP/state.json, which records
+        # the real path. Move markers never insert line breaks, so line
+        # numbers already agree with the saved real file.
+        state = Path(file).resolve().parent.parent / "state.json"
+        try:
+            file = json.loads(state.read_text())["new_path"]
+        except (OSError, ValueError, KeyError) as exc:
+            raise RuntimeError(
+                f"{file} is not the right pane of a gd --show-moves "
+                "comparison."
+            ) from exc
+        # }}}
     source = os.path.realpath(file)
     search_text = json.dumps({"source": source, "line": int(line)})
     socket_addresses = [(FORWARD_SEARCH_HOST, FORWARD_SEARCH_PORT)] + [
@@ -1047,13 +1069,19 @@ def main(argv=None):
     if argv[:1] == ["mfs"] and not any(
         flag in argv[1:] for flag in ("-h", "--help")
     ):
-        args = argv[2:] if argv[1:2] == ["--"] else argv[1:]
+        args = argv[1:]
+        option_end = args.index("--") if "--" in args else len(args)
+        if "--within-moves" in args[:option_end]:
+            args.remove("--within-moves")
+        after_dashes = args[:1] == ["--"]
+        if after_dashes:
+            args = args[1:]
         if (
             len(args) != 2
             or not re.fullmatch(r"[0-9]+", args[0])
             or not args[0].strip("0")
             or not args[1]
-            or (argv[1:2] != ["--"] and args[1].startswith("-"))
+            or (not after_dashes and args[1].startswith("-"))
         ):
             parser._pydifft_subparsers["mfs"].error(
                 "expected a positive decimal LINE and a FILE\n"

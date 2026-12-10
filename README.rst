@@ -235,8 +235,16 @@ included are (listed in order of fun/utility):
   Use ``pydifft gd --show-moves [git diff args...]`` to show paired move
   markers in both GVim panes. The left pane shows the original text at both
   the source and the destination, with the destination copy matched to the
-  new text's spacing. Use ``dS`` to remove a marker in either pane. Save
-  edits in the right pane to write them back with the move markers removed.
+  new text's spacing. Use ``dS`` to remove a marker in either pane. Each
+  save of the right pane writes your edits back with the move markers
+  removed, then regenerates and reloads both panes while GVim stays open.
+  Changes made to the file by anything else, such as your editor after a
+  forward-search jump or cpb's linter, also regenerate and reload the panes.
+  If the right pane has unsaved edits at that point, it is left alone, and
+  writing it sends those edits to a recovery file instead of over the newer
+  text.
+  In either pane, ``<C-f>s`` runs ``pydifft mfs --within-moves``, which jumps
+  the CPB preview of the real file to the line under the cursor.
   Use ``pydifft gd --terminal [git diff args...]`` for a colored terminal
   picker that opens diffs in foreground Vim without GUI configuration.
   Navigate with arrows or ``j``/``k``, press Enter to open a diff, Space to
