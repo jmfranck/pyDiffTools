@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib3.exceptions import HTTPError, MaxRetryError, NewConnectionError
 
 # Optional callbacks for callers that need to prepare for a dialog.
@@ -125,6 +126,7 @@ def prepare_for_dialog():
         callback()
 
 
+# also used by: continuous.py
 def browser_driver_disconnected(error):
     """Recognize Selenium transport errors from an unreachable driver."""
     if isinstance(error, MaxRetryError):
@@ -190,18 +192,70 @@ def forward_search_in_browser(browser, search_text):
     )
     if not found:
         print(f"No mapped preview location for {source}:{line}")
-    # Bring the browser window to the foreground in Linux window managers,
-    # but only when it found the text, since every qmdb session hears it.
-    if found and os.name == "posix" and shutil.which("wmctrl"):
-        window_title = browser.execute_script("return document.title;")
-        if window_title:
-            # Try common browser title forms used by desktop environments.
-            for title_candidate in [
-                window_title,
-                window_title + " - Google Chrome",
-                window_title + " - Chromium",
-                window_title + " - Chrome",
-                window_title + " - Mozilla Firefox",
-            ]:
-                subprocess.run(["wmctrl", "-a", title_candidate], check=False)
+    # Bring the browser window to the foreground on Linux, but only when it
+    # found the text, since every qmdb session hears it.
+    if not found or not sys.platform.startswith("linux"):
+        return found
+    window_title = browser.execute_script("return document.title;")
+    if not window_title:
+        return found
+    wayland = (
+        os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        or bool(os.environ.get("WAYLAND_DISPLAY"))
+    )
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    if wayland and "KDE" in desktop:
+        # {{{ ask KWin to activate the window through a one-shot KWin script
+        # Native Wayland windows are invisible to wmctrl, and Wayland does
+        # not let a background process raise a window itself, but KWin
+        # scripts may set the active window.  The browser's window caption
+        # is the page title plus a browser suffix such as " - Google Chrome".
+        from PySide6.QtDBus import QDBusConnection, QDBusInterface
+
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            print("Cannot reach the D-Bus session bus to focus the preview.")
+            return found
+        script_name = f"pydifft_focus_{os.getpid()}"
+        scripting = QDBusInterface(
+            "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", bus
+        )
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".js", delete=False
+        ) as script_file:
+            script_file.write(
+                f"const title = {json.dumps(window_title)};\n"
+                "for (const w of workspace.windowList()) {\n"
+                "    if (w.normalWindow && w.caption.startsWith(title)) {\n"
+                "        workspace.activeWindow = w;\n"
+                "        break;\n"
+                "    }\n"
+                "}\n"
+            )
+        try:
+            scripting.call("unloadScript", script_name)
+            reply = scripting.call("loadScript", script_file.name, script_name)
+            if reply.errorMessage() or not reply.arguments():
+                print("KWin refused the focus script:", reply.errorMessage())
+                return found
+            QDBusInterface(
+                "org.kde.KWin",
+                f"/Scripting/Script{reply.arguments()[0]}",
+                "org.kde.kwin.Script",
+                bus,
+            ).call("run")
+            scripting.call("unloadScript", script_name)
+        finally:
+            os.unlink(script_file.name)
+        # }}}
+    elif wayland:
+        print(
+            "Raising the preview window is only implemented for X11 (wmctrl)"
+            " and KDE Wayland; XDG_CURRENT_DESKTOP="
+            + os.environ.get("XDG_CURRENT_DESKTOP", "")
+        )
+    elif os.environ.get("DISPLAY") and shutil.which("wmctrl"):
+        # wmctrl -a matches a case-insensitive substring of the window
+        # title, so the bare page title also matches browser suffixes.
+        subprocess.run(["wmctrl", "-a", window_title], check=False)
     return found
