@@ -22,12 +22,16 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserver
 from .command_registry import register_command
-from .pandoc_filters import global_filters
+from .pandoc_filters import global_filters, trace_markdown_inputs
 from .wrapping_options import (
     DEFAULT_WIDTH, DEFAULT_DESIRED_WIDTH,
     DEFAULT_TRAILING_DEPENDENT_PHRASE, WRAPPING_ARGUMENTS,
 )
-from .zotero import recover_bibliography, zotero_notice
+from .zotero import (
+    citation_recovery_groups,
+    recover_bibliography,
+    zotero_notice,
+)
 from .comment_migration import prepare_comment_source
 from .browser_lifecycle import (
     browser_driver_disconnected,
@@ -244,16 +248,16 @@ while True:
 def show_markdown_fix_dialog(report, *, stop_event=None):
     """Show automatic fixes and any source edits that still need a user."""
     from html import escape
+    from .source_jump import open_source_line
 
-    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QFontDatabase
     from PySide6.QtWidgets import (
         QApplication,
         QDialog,
-        QHBoxLayout,
         QLabel,
         QPushButton,
-        QTextEdit,
+        QTextBrowser,
         QVBoxLayout,
     )
 
@@ -327,20 +331,20 @@ def show_markdown_fix_dialog(report, *, stop_event=None):
     layout.addWidget(heading)
     layout.addWidget(details)
 
-    preview_row = QHBoxLayout()
-    line_numbers = QLabel()
-    line_numbers.setAlignment(
-        Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight
-    )
-    line_numbers.setStyleSheet("color: #666; padding-right: 8px;")
-    line_numbers.setFont(fixed_font)
-    preview = QTextEdit()
-    preview.setReadOnly(True)
+    preview = QTextBrowser()
+    preview.setOpenLinks(False)
     preview.setFont(fixed_font)
-    preview.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
-    preview_row.addWidget(line_numbers)
-    preview_row.addWidget(preview, 1)
-    layout.addLayout(preview_row, 1)
+    preview.setLineWrapMode(QTextBrowser.LineWrapMode.NoWrap)
+    layout.addWidget(preview, 1)
+
+    if "source_path" in report:
+        def jump_to_warning_line(url):
+            try:
+                open_source_line(report["source_path"], int(url.toString()))
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                print(f"pydifft source jump failed: {exc}", flush=True)
+
+        preview.anchorClicked.connect(jump_to_warning_line)
 
     button = QPushButton()
     layout.addWidget(button)
@@ -361,7 +365,6 @@ def show_markdown_fix_dialog(report, *, stop_event=None):
                 if any(fix["annotated"] for fix in page_fixes) else ""
             )
         )
-        line_numbers.setVisible(False)
         preview.setHtml(
             "<pre style='font-family:monospace; margin:0'>"
             + "<br><br>".join(fix["preview"] for fix in page_fixes)
@@ -436,11 +439,9 @@ def show_markdown_fix_dialog(report, *, stop_event=None):
             render_fix_page(record["fixes"], record["reason"], page)
             button.setText("Next" if index + 1 < len(records) else "Done")
         else:
-            line = record["line"]
             heading.setText("This source span is not closed." + page)
-            line_numbers.setVisible(True)
+            delimiter = record["delimiter"]
             if record["kind"] == "math":
-                delimiter = record["delimiter"]
                 details.setText(
                     f"This math has no closing {delimiter}. Add {delimiter} "
                     "where the expression ends, then choose “I've fixed it”."
@@ -450,18 +451,29 @@ def show_markdown_fix_dialog(report, *, stop_event=None):
                     "This HTML comment has no closing -->. Add --> where "
                     "the comment ends, then choose “I've fixed it”."
                 )
-            offending_lines = record["offending"].splitlines() or [""]
-            line_numbers.setText(
-                "<br>".join(
-                    str(number)
-                    for number in range(line, line + len(offending_lines))
+            # {{{ Join the split source line around the clickable opener.
+            before, after = [
+                [escape(value.removesuffix("\r")) for value in lines]
+                for lines in record["context"]
+            ]
+            opening = f"<b style='color:#c62828'>{escape(delimiter)}</b>"
+            if "source_path" in report:
+                opening = (
+                    f"<a href='{record['line']}' style='text-decoration:none'>"
+                    + opening + "</a>"
                 )
-            )
+            before[-1] += opening + after[0]
             preview.setHtml(
-                "<pre style='font-family:monospace; margin:0'><b>"
-                + "<br>".join(escape(value) for value in offending_lines)
-                + "</b></pre>"
+                "<pre style='font-family:monospace; margin:0'>"
+                + "<br>".join(
+                    f"<span style='color:#666'>{number:>6}</span> " + value
+                    for number, value in enumerate(
+                        before + after[1:], record["line"] - len(before) + 1
+                    )
+                )
+                + "</pre>"
             )
+            # }}}
             button.setText("I've fixed it")
 
     def advance():
@@ -524,6 +536,8 @@ def run_pandoc(
         if stop_event is not None and stop_event.is_set():
             return
         automatic_fixes_were_made |= bool(report["fixes"])
+        if report["warnings"]:
+            report["source_path"] = Path(filename).absolute()
         if report["fixes"] or report["warnings"]:
             user_says_fixed = (
                 show_markdown_fix_dialog(report) if stop_event is None
@@ -948,6 +962,8 @@ def run_pandoc(
         command[command.index("-o") + 1] = str(marked_output)
         diagnostic_path = Path(temp_dir) / "pandoc.json"
         command.extend(["--log", str(diagnostic_path)])
+        if len(bibliography_paths) > 1:
+            include_log = trace_markdown_inputs(command, Path(temp_dir))
         for attempt in range(2):
             diagnostic_path.write_text("[]", encoding="utf-8")
             print("running:", " ".join(command))
@@ -984,10 +1000,28 @@ def run_pandoc(
                 break
             if not missing:
                 break
-            if attempt == 0 and recover_bibliography(
-                recovery_bibliography, missing, source=filename
-            ):
-                continue
+            if attempt == 0:
+                if len(bibliography_paths) <= 1:
+                    groups = {(filename, recovery_bibliography): missing}
+                else:
+                    try:
+                        includes = include_log.read_bytes().split(b"\0")
+                    except OSError:
+                        includes = []
+                    groups = citation_recovery_groups(
+                        filename, markdown_text, missing, bibliography_paths,
+                        (Path(os.fsdecode(path)) for path in includes if path),
+                    )
+                recovered = False
+                for (source, bibliography), keys in groups.items():
+                    if recover_bibliography(bibliography, keys, source=source):
+                        recovered = True
+                if recovered:
+                    updated = Path(filename).read_text(encoding="utf-8")
+                    if updated != markdown_text:
+                        marked, nonce = mark_source_lines(updated, filename)
+                        marked_source.write_text(marked, "utf-8")
+                    continue
             print(
                 f"cpb: unresolved citations: {', '.join(missing)}",
                 file=sys.stderr,

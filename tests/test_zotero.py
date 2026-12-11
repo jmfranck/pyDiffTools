@@ -319,6 +319,74 @@ def test_explicit_bibliography_wins_and_resolves_from_source(
     assert (project / "one.bib").read_text() == "% unrelated\n"
 
 
+def test_thesis_and_included_manuscript_recover_to_their_own_bibliographies(
+    tmp_path, local_api, monkeypatch,
+):
+    thesis_dir = tmp_path / "WKThesis"
+    thesis_dir.mkdir()
+    thesis_bib = thesis_dir / "Thesis.bib"
+    manuscript_bib = tmp_path / "Resonator.bib"
+    for path, mtime in [(thesis_bib, 100), (manuscript_bib, 200)]:
+        path.write_text("% empty\n")
+        os.utime(path, (mtime, mtime))
+    outline = thesis_dir / "thesis_outline.md"
+    outline.write_text(
+        "---\nbibliography: [Thesis.bib, ../Resonator.bib]\n"
+        "filters-before-crossref: [thesis-source.lua]\n---\n\n"
+        "Outline [@Hoult1976SigRatNuc].\n\n"
+        "Example key: `[@Doll2012LiqStaDNP]`.\n\n"
+        "::: eigenmode-manuscript\n:::\n"
+    )
+    manuscript = tmp_path / "content.md"
+    manuscript.write_text("Manuscript [@Doll2012LiqStaDNP].\n")
+    (thesis_dir / "thesis-source.lua").write_text(
+        "local dir = pandoc.path.directory(PANDOC_SCRIPT_FILE)\n"
+        "return {{Div = function(div)\n"
+        "  if not div.classes:includes('eigenmode-manuscript') then\n"
+        "    return\n  end\n"
+        "  local f = assert(io.open(dir .. '/../content.md'))\n"
+        "  local content = f:read('*a')\n"
+        "  f:close()\n"
+        "  return pandoc.read(content, 'markdown').blocks\n"
+        "end}}\n"
+    )
+    monkeypatch.chdir(thesis_dir)
+    html = outline.with_suffix(".html")
+    continuous.run_pandoc(str(outline), str(html))
+
+    for key, bib in [
+        ("Hoult1976SigRatNuc", thesis_bib),
+        ("Doll2012LiqStaDNP", manuscript_bib),
+    ]:
+        assert [item["id"] for item in read_bibtex(bib.read_bytes())] == [key]
+        assert f'id="ref-{key}"' in html.read_text()
+    assert set(local_api) == {"Hoult1976SigRatNuc", "Doll2012LiqStaDNP"}
+
+
+@pytest.mark.parametrize("newest", ["one.bib", "two.bib"])
+def test_multi_bib_recovery_uses_newest_declared_file_in_source_directory(
+    tmp_path, local_api, newest,
+):
+    for name in ["one.bib", "two.bib", "undeclared.bib"]:
+        path = tmp_path / name
+        path.write_text("% empty\n")
+        mtime = 300 if name == "undeclared.bib" else 100 + (name == newest)
+        os.utime(path, (mtime, mtime))
+    source = tmp_path / "content.md"
+    source.write_text(
+        "---\nbibliography: [one.bib, two.bib]\n---\n\n"
+        "[@Hoult1976SigRatNuc]\n"
+    )
+    html = source.with_suffix(".html")
+    continuous.run_pandoc(str(source), str(html))
+
+    assert local_api == ["Hoult1976SigRatNuc"]
+    assert 'id="ref-Hoult1976SigRatNuc"' in html.read_text()
+    for name in {"one.bib", "two.bib", "undeclared.bib"} - {newest}:
+        assert (tmp_path / name).read_text() == "% empty\n"
+    assert "@article{Hoult1976SigRatNuc," in (tmp_path / newest).read_text()
+
+
 def test_no_missing_citations_does_not_contact_zotero(tmp_path, monkeypatch):
     source = tmp_path / "content.md"
     source.write_text("No citations here.\n")
@@ -328,19 +396,50 @@ def test_no_missing_citations_does_not_contact_zotero(tmp_path, monkeypatch):
     lookup.assert_not_called()
 
 
+def test_recovery_reports_citation_with_no_markdown_source(
+    tmp_path, monkeypatch, capsys,
+):
+    for name in ("one.bib", "two.bib"):
+        (tmp_path / name).write_text("% empty\n")
+    (tmp_path / "generate.lua").write_text(
+        "function Pandoc(doc)\n"
+        "  doc.blocks:extend(pandoc.read('[@generated]').blocks)\n"
+        "  return doc\nend\n"
+    )
+    source = tmp_path / "content.md"
+    source.write_text(
+        "---\nbibliography: [one.bib, two.bib]\n"
+        "global-filters: [generate.lua]\n---\n\nDocument text.\n"
+    )
+    lookup = Mock(side_effect=AssertionError("unexpected Zotero lookup"))
+    monkeypatch.setattr(zotero, "urlopen", lookup)
+    html = source.with_suffix(".html")
+    continuous.run_pandoc(str(source), str(html))
+
+    assert html.is_file()
+    assert "generated: cannot determine a unique citation source" in (
+        capsys.readouterr().err
+    )
+    lookup.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "metadata,files",
     [
         ("", []),
         ("", ["one.bib", "two.bib"]),
-        ("bibliography: [one.bib, two.bib]", ["one.bib", "two.bib"]),
+        (
+            "bibliography: [refs/one.bib, refs/two.bib]",
+            ["refs/one.bib", "refs/two.bib"],
+        ),
         ("bibliography: refs.json", ["refs.json"]),
     ],
 )
-def test_no_single_bib_target_keeps_preview_without_lookup(
-    tmp_path, monkeypatch, metadata, files
+def test_no_eligible_bib_target_keeps_preview_without_lookup(
+    tmp_path, monkeypatch, capsys, metadata, files
 ):
     for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(
             "[]" if name.endswith("json") else "% empty\n"
         )
@@ -352,6 +451,7 @@ def test_no_single_bib_target_keeps_preview_without_lookup(
     html = tmp_path / "content.html"
     continuous.run_pandoc(str(source), str(html))
     assert html.is_file()
+    assert "unresolved citations: missing" in capsys.readouterr().err
     lookup.assert_not_called()
     assert before == {name: (tmp_path / name).read_bytes() for name in files}
 

@@ -578,8 +578,13 @@ def test_qt_fix_window_groups_fixes_of_one_kind_onto_full_pages(tmp_path):
     )
 
 
-def test_qt_unclosed_math_window_bolds_source_and_requests_confirmation():
-    from PySide6.QtCore import QTimer
+@pytest.mark.parametrize("delimiter", ["$", "$$", "<!--"])
+def test_qt_unclosed_span_highlights_and_opens_delimiter(
+    delimiter, monkeypatch, tmp_path,
+):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QFont, QTextCursor
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
         QApplication,
         QDialog,
@@ -588,11 +593,25 @@ def test_qt_unclosed_math_window_bolds_source_and_requests_confirmation():
         QTextEdit,
     )
 
+    from pydifftools import source_jump
     from pydifftools.continuous import show_markdown_fix_dialog
     from pydifftools.wrap_sentences import unclosed_markdown_spans
 
     app = QApplication.instance() or QApplication([])
-    math_source = "$$\n" + ("x = y\n" * 49)
+    source = tmp_path / "draft with spaces.md"
+    source.write_text(
+        "Omitted prefix\n" + ("Earlier line\n" * 24)
+        + "First context line\n" + ("Before\n" * 24)
+        + f"Literal & {delimiter}<example>\n"
+        + ("x = y\n" * 24) + "Last context line\n"
+        + ("x = y\n" * 24) + "Omitted suffix\n",
+        encoding="utf-8",
+    )
+    jumps = []
+    monkeypatch.setattr(
+        source_jump, "open_source_line",
+        lambda path, line: jumps.append((path, line)),
+    )
     seen = {}
 
     def inspect_warning_window():
@@ -604,19 +623,49 @@ def test_qt_unclosed_math_window_bolds_source_and_requests_confirmation():
             and widget.windowTitle() == "Markdown source fixes"
         )
         seen["details"] = dialog.findChildren(QLabel)[1].text()
-        seen["html"] = dialog.findChild(QTextEdit).toHtml()
+        preview = dialog.findChild(QTextEdit)
+        seen["text"] = preview.toPlainText()
+        document = preview.document()
+        cursor = document.find(delimiter)
+        seen["opener"] = cursor.charFormat()
+        seen["context"] = [
+            document.find(value).charFormat()
+            for value in ("Literal &", "<example>", "First context line")
+        ]
+        cursor.clearSelection()
+        cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter)
+        preview.setTextCursor(cursor)
+        QTest.mouseClick(
+            preview.viewport(), Qt.MouseButton.LeftButton,
+            pos=preview.cursorRect().center(),
+        )
         button = dialog.findChild(QPushButton)
         seen["button"] = button.text()
         button.click()
 
     QTimer.singleShot(0, inspect_warning_window)
     confirmed = show_markdown_fix_dialog(
-        {"fixes": [], "warnings": unclosed_markdown_spans(math_source)}
+        {
+            "fixes": [], "source_path": source,
+            "warnings": unclosed_markdown_spans(
+                source.read_text(encoding="utf-8")
+            ),
+        }
     )
 
     assert confirmed is True
-    assert "Add $$" in seen["details"]
-    assert "font-weight" in seen["html"] or "<b>" in seen["html"]
+    assert f"Add {'-->' if delimiter == '<!--' else delimiter}" in (
+        seen["details"]
+    )
+    assert seen["text"].splitlines()[0].strip() == "26 First context line"
+    assert seen["text"].splitlines()[-1].strip() == "76 Last context line"
+    assert seen["opener"].fontWeight() == QFont.Weight.Bold
+    assert seen["opener"].foreground().color().name() == "#c62828"
+    assert all(
+        style.fontWeight() == QFont.Weight.Normal and not style.isAnchor()
+        for style in seen["context"]
+    )
+    assert jumps == [(source, 51)]
     assert seen["button"] == "I've fixed it"
 
 

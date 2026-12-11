@@ -67,6 +67,100 @@ def test_partial_matching_lines_restore_whitespace_first(tmp_path):
     assert new.read_text() == expected
 
 
+def test_wmatch_restores_line_breaks_after_literal_dollar(tmp_path):
+    old, new = tmp_path / "reference.md", tmp_path / "target.md"
+    old.write_text(
+        "Determine the ^17^O $\\pi/2$\npulse for each sample.\n"
+    )
+    new.write_text(
+        "Determine the ^17^O$ $\\pi/2$ pulse for each\nsample.\n"
+    )
+
+    run([str(old), str(new)])
+
+    assert new.read_text() == (
+        "Determine the ^17^O$ $\\pi/2$\npulse for each sample.\n"
+    )
+
+
+@pytest.mark.parametrize("style,ending", [("|-", "\n"), (">2-", "\r\n")])
+def test_wmatch_matches_yaml_abstract_prose(tmp_path, style, ending):
+    old, new = tmp_path / "reference.md", tmp_path / "target.md"
+    reference = (
+        f"---\ntitle: Reference\nabstract: {style}\n"
+        "  The first part describes the method\n"
+        "  and shows two important results.\n"
+        "  A second example has a different outcome.\n"
+        "notes: |-\n  Separate metadata\n  stays separate.\n"
+        "...\n\nBody text.\n"
+    )
+    expected = (
+        reference.replace("title: Reference", "title: Target")
+        .replace("shows two", "shows three")
+        .replace("metadata\n  stays", "metadata stays")
+    )
+    current = (
+        expected.replace("the method\n  and", "the method and")
+        .replace("important results.", "important\n\tresults.")
+    )
+    old.write_bytes(reference.encode())
+    new.write_bytes(current.replace("\n", ending).encode())
+
+    run([str(old), str(new)])
+    assert new.read_bytes() == expected.replace("\n", ending).encode()
+    assert old.read_bytes() == reference.encode()
+
+
+@pytest.mark.parametrize("reference,current,expected", [
+    (
+        "- An earlier item.\n"
+        "- > This quote has a line break\n"
+        "  > exactly here.\n"
+        "- A later item.\n",
+        "+ An earlier item.\n"
+        "+ An inserted item.\n"
+        "+ > This quote has a line break exactly here.\n"
+        "+ A later item.\n",
+        "+ An earlier item.\n"
+        "+ An inserted item.\n"
+        "+ > This quote has a line break\n"
+        "  > exactly here.\n"
+        "+ A later item.\n",
+    ),
+    (
+        "> 7. First line ends here\n"
+        ">    and the list item continues.\n"
+        ">\n"
+        "> The last paragraph stays put.\n",
+        "> 2. First line ends here and the list item continues.\n"
+        ">\n"
+        ">The last paragraph stays put.\n",
+        "> 2. First line ends here\n"
+        ">    and the list item continues.\n"
+        ">\n"
+        ">The last paragraph stays put.\n",
+    ),
+    (
+        "abstract: This is body text.\n\n"
+        "> First part of the quote\n> followed by the rest.\n",
+        "abstract: This is body text.\n\n"
+        "> First part of the quote followed by\nthe rest.\n",
+        "abstract: This is body text.\n\n"
+        "> First part of the quote\nfollowed by the rest.\n",
+    ),
+])
+def test_wmatch_restores_nested_markdown_prefixes(
+    tmp_path, reference, current, expected,
+):
+    old, new = tmp_path / "reference.md", tmp_path / "target.md"
+    old.write_text(reference)
+    new.write_text(current)
+    run([str(old), str(new)])
+    assert new.read_text() == expected
+    run([str(old), str(new)])
+    assert new.read_text() == expected
+
+
 @pytest.mark.parametrize("reference,current", [
     (
         r"the TEMPO-SO~4~ probe ($32.9;\text{kJ}/\text{mol}$"

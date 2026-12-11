@@ -14,6 +14,8 @@ from .bibliography import (
     bib_entries,
     bib_entry_list,
     duplicate_reason,
+    iter_markdown_cites,
+    markdown_ast,
     replace_bibliography_files,
     rewrite_citations,
 )
@@ -157,6 +159,78 @@ def review_duplicate(matches, incoming, source, mode="zotero"):
     if decision is not None and not isinstance(decision, dict):
         raise ValueError("invalid duplicate review response")
     return decision
+
+
+# also used by: continuous.run_pandoc before calling Zotero recovery
+def citation_recovery_groups(source, text, missing, bibliographies, includes):
+    """Route missing keys to eligible bibliographies beside their sources."""
+    source = Path(source).resolve()
+    scanned = set()
+    owners = {key: [] for key in missing}
+    # {{{ Use the Markdown reader to distinguish real citations from
+    # lookalikes in source such as code, comments and email addresses.
+    for path in (source, *includes):
+        try:
+            path = path.resolve()
+            if path in scanned:
+                continue
+            scanned.add(path)
+            tree = markdown_ast(
+                text if path == source else path.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError) as exc:
+            print(
+                f"cpb: cannot scan citations in {path}: {exc}",
+                file=sys.stderr,
+            )
+            continue
+        found = {
+            citation["citationId"]
+            for citations, _ in iter_markdown_cites(tree)
+            for citation in citations
+        }
+        for key in owners.keys() & found:
+            owners[key].append(path)
+    # }}}
+    destinations = {}
+    for value in dict.fromkeys(bibliographies):
+        path = Path(value)
+        if "://" in value or path.suffix.lower() != ".bib":
+            continue
+        try:
+            info = path.stat()
+            directory = path.parent.resolve()
+        except OSError:
+            continue
+        if (
+            stat.S_ISREG(info.st_mode)
+            and info.st_mode & 0o222
+            and os.access(path, os.W_OK)
+        ):
+            destinations.setdefault(directory, []).append(
+                (info.st_mtime_ns, path)
+            )
+    groups = {}
+    for key, paths in owners.items():
+        if len(paths) != 1:
+            print(
+                f"cpb: {key}: cannot determine a unique citation source",
+                file=sys.stderr,
+            )
+            continue
+        path, = paths
+        eligible = sorted(destinations.get(path.parent, ()), reverse=True)
+        if not eligible or (
+            len(eligible) > 1 and eligible[0][0] == eligible[1][0]
+        ):
+            print(
+                f"cpb: {key}: cannot determine a writable bibliography "
+                f"for {path}",
+                file=sys.stderr,
+            )
+            continue
+        groups.setdefault((path, eligible[0][1]), []).append(key)
+    return groups
 
 
 def recover_bibliography(bibliography, citation_keys, source=None):

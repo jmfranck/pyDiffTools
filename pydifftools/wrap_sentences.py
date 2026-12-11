@@ -83,10 +83,10 @@ class MarkdownBlock:
             len(self.continuation.expandtabs(4)),
         )
 
-    def restore(self, body):
+    def restore(self, body, *, strict=True):
         output = []
         paragraph_start = True
-        classified = classify_lines(body)
+        classified = classify_lines(body, strict=strict)
         for idx, (allowed, line) in enumerate(classified):
             prefix = self.prefix if idx == 0 else self.continuation
             if self.kind == "lazy_quote":
@@ -1304,13 +1304,24 @@ def markdown_syntax(content, initially_open=False):
                     syntax.literal.append((inline_start, offset + token.end()))
                     syntax.inline_code.append(syntax.literal[-1])
             elif math is not None:
-                if value == math:
+                # A Pandoc inline closer touches its contents and cannot
+                # be immediately followed by a digit.
+                if value == math and (
+                    math == "$$" or (
+                        token.start() > 0
+                        and not line[token.start() - 1].isspace()
+                        and not line[token.end():token.end() + 1].isdigit()
+                    )
+                ):
                     syntax.equations.append((math_start, offset + token.end()))
                     math = None
             elif value.startswith("`"):
                 inline_code = value
                 inline_start = position
-            elif value in ("$", "$$"):
+            elif value == "$$" or (
+                value == "$" and token.end() < len(line)
+                and not line[token.end()].isspace()
+            ):
                 math = value
                 math_start = offset + token.start()
             elif value == "<!--":
@@ -1572,27 +1583,34 @@ def unclosed_markdown_spans(content, math_line_limit=50, *, syntax=None):
     """Report unfinished constructs from the shared syntax scan."""
     syntax = markdown_syntax(content) if syntax is None else syntax
     spans = []
-    if syntax.unfinished_comment is not None:
-        start = syntax.unfinished_comment
+
+    def add_span(kind, start, delimiter, message):
+        # {{{ Keep the opener's line and up to 25 source lines on each side.
+        before = content[:start].rsplit("\n", 26)[-26:]
+        offending = content[start:].rstrip("\r\n")
+        after = offending[len(delimiter):].split("\n", 26)[:26]
         spans.append({
-            "kind": "comment",
+            "kind": kind,
             "line": content.count("\n", 0, start) + 1,
-            "message": "unclosed HTML comment: add '-->' to close it",
-            "offending": content[start:].rstrip("\r\n"),
+            "message": message,
+            "offending": offending,
+            "delimiter": delimiter,
+            "context": (before, after),
         })
+        # }}}
+
+    if syntax.unfinished_comment is not None:
+        add_span(
+            "comment", syntax.unfinished_comment, "<!--",
+            "unclosed HTML comment: add '-->' to close it",
+        )
     if syntax.unfinished_math is not None:
         start, delimiter = syntax.unfinished_math
         if len(content[start:].splitlines()) >= math_line_limit:
-            spans.append({
-                "kind": "math",
-                "line": content.count("\n", 0, start) + 1,
-                "message": (
-                    "unclosed math: add the matching "
-                    f"'{delimiter}' to close it"
-                ),
-                "offending": content[start:].rstrip("\r\n"),
-                "delimiter": delimiter,
-            })
+            add_span(
+                "math", start, delimiter,
+                f"unclosed math: add the matching '{delimiter}' to close it",
+            )
     return spans
 
 

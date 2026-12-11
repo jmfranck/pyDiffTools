@@ -192,6 +192,18 @@ def duplicate_reason(existing, incoming):
     return None
 
 
+def iter_markdown_cites(tree):
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if node.get("t") == "Cite":
+                yield node["c"]
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+
+
 def markdown_ast(text, renames=None):
     """Parse Markdown, optionally normalizing citation IDs for comparison."""
     completed = subprocess.run(
@@ -203,20 +215,13 @@ def markdown_ast(text, renames=None):
         raise ValueError("cannot parse Markdown to update citation keys")
     tree = json.loads(completed.stdout)
     if renames is not None:
-        pending = [tree]
-        while pending:
-            node = pending.pop()
-            if isinstance(node, dict):
-                if node.get("t") == "Cite":
-                    # Pandoc stores both parsed citations and their source
-                    # spelling; spelling changes when a key is renamed.
-                    node["c"][1] = []
-                    for citation in node["c"][0]:
-                        old = citation["citationId"]
-                        citation["citationId"] = renames.get(old, old)
-                pending.extend(node.values())
-            elif isinstance(node, list):
-                pending.extend(node)
+        for node in iter_markdown_cites(tree):
+            # Pandoc stores both parsed citations and their source
+            # spelling; spelling changes when a key is renamed.
+            node[1] = []
+            for citation in node[0]:
+                old = citation["citationId"]
+                citation["citationId"] = renames.get(old, old)
     return tree
 
 
