@@ -388,6 +388,118 @@ def protect_image_targets(text, restore=False):
     # }}}
 
 
+def exclude_markdown_tables(lines, wrappable):
+    """Clear wrappable for every pandoc table row and its caption."""
+    columns = re.compile(r"^[ \t]*-+(?:[ \t]+-+)+[ \t]*$")
+    rule = re.compile(r"^[ \t]*-+[ \t]*$")
+    pipe = re.compile(
+        r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*"
+        r"(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$"
+    )
+    grid = re.compile(r"^[ \t]*\+(?:[-=:]+\+)+[ \t]*$")
+    idx = 0
+    while idx < len(lines):
+        if not wrappable[idx]:
+            idx += 1
+            continue
+        line = lines[idx].rstrip("\n")
+        start = idx
+        end = idx + 1
+        if "|" in line and pipe.fullmatch(line):
+            if idx and wrappable[idx - 1] and "|" in lines[idx - 1]:
+                start -= 1
+            while (
+                end < len(lines) and wrappable[end] and "|" in lines[end]
+            ):
+                end += 1
+        elif grid.fullmatch(line):
+            while (
+                end < len(lines)
+                and wrappable[end]
+                and (
+                    lines[end].lstrip().startswith("|")
+                    or grid.fullmatch(lines[end].rstrip("\n"))
+                )
+            ):
+                end += 1
+        elif columns.fullmatch(line):
+            # A header may occupy several lines after a full-width rule.
+            before = idx - 1
+            while (
+                before >= 0 and wrappable[before] and lines[before].strip()
+            ):
+                if rule.fullmatch(lines[before].rstrip("\n")):
+                    start = before
+                    break
+                before -= 1
+            else:
+                if idx and wrappable[idx - 1] and lines[idx - 1].strip():
+                    start = idx - 1
+            # A closing rule permits blank lines between multiline rows.
+            closing = end
+            while closing < len(lines) and wrappable[closing]:
+                candidate = lines[closing].rstrip("\n")
+                if candidate.strip() == line.strip() or (
+                    start < idx
+                    and rule.fullmatch(lines[start].rstrip("\n"))
+                    and rule.fullmatch(candidate)
+                ):
+                    end = closing + 1
+                    break
+                if re.match(r"^[ \t]*(?:[Tt]able:|:)\s", candidate):
+                    break
+                if (
+                    closing > idx + 1
+                    and not lines[closing - 1].strip()
+                    and candidate.strip()
+                    and not re.search(r" {2,}|\t", candidate)
+                ):
+                    break
+                closing += 1
+            if end == idx + 1:
+                while (
+                    end < len(lines)
+                    and wrappable[end]
+                    and lines[end].strip()
+                ):
+                    end += 1
+        else:
+            idx += 1
+            continue
+        if end == idx + 1 and start == idx:
+            idx += 1
+            continue
+        # Include an adjacent caption paragraph on either side.
+        for direction in (-1, 1):
+            pos = start - 1 if direction == -1 else end
+            while 0 <= pos < len(lines) and not lines[pos].strip():
+                pos += direction
+            if direction == -1:
+                first = pos
+                while (
+                    first > 0
+                    and lines[first - 1].strip()
+                    and wrappable[first - 1]
+                ):
+                    first -= 1
+                if first >= 0 and re.match(
+                    r"^[ \t]*(?:[Tt]able:|:)\s", lines[first]
+                ):
+                    start = first
+            elif pos < len(lines) and re.match(
+                r"^[ \t]*(?:[Tt]able:|:)\s", lines[pos]
+            ):
+                while (
+                    pos < len(lines)
+                    and wrappable[pos]
+                    and lines[pos].strip()
+                ):
+                    pos += 1
+                end = pos
+        wrappable[start:end] = [False] * (end - start)
+        idx = end
+
+
 def classify_lines(
     text,
     filetype="markdown",
@@ -476,114 +588,7 @@ def classify_lines(
     # }}}
     if filetype == "markdown":
         # {{{ recognize table separators and preserve complete table spans
-        columns = re.compile(r"^[ \t]*-+(?:[ \t]+-+)+[ \t]*$")
-        rule = re.compile(r"^[ \t]*-+[ \t]*$")
-        pipe = re.compile(
-            r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*"
-            r"(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$"
-        )
-        grid = re.compile(r"^[ \t]*\+(?:[-=:]+\+)+[ \t]*$")
-        idx = 0
-        while idx < len(lines):
-            if not wrappable[idx]:
-                idx += 1
-                continue
-            line = lines[idx].rstrip("\n")
-            start = idx
-            end = idx + 1
-            if "|" in line and pipe.fullmatch(line):
-                if idx and wrappable[idx - 1] and "|" in lines[idx - 1]:
-                    start -= 1
-                while (
-                    end < len(lines) and wrappable[end] and "|" in lines[end]
-                ):
-                    end += 1
-            elif grid.fullmatch(line):
-                while (
-                    end < len(lines)
-                    and wrappable[end]
-                    and (
-                        lines[end].lstrip().startswith("|")
-                        or grid.fullmatch(lines[end].rstrip("\n"))
-                    )
-                ):
-                    end += 1
-            elif columns.fullmatch(line):
-                # A header may occupy several lines after a full-width rule.
-                before = idx - 1
-                while (
-                    before >= 0 and wrappable[before] and lines[before].strip()
-                ):
-                    if rule.fullmatch(lines[before].rstrip("\n")):
-                        start = before
-                        break
-                    before -= 1
-                else:
-                    if idx and wrappable[idx - 1] and lines[idx - 1].strip():
-                        start = idx - 1
-                # A closing rule permits blank lines between multiline rows.
-                closing = end
-                while closing < len(lines) and wrappable[closing]:
-                    candidate = lines[closing].rstrip("\n")
-                    if candidate.strip() == line.strip() or (
-                        start < idx
-                        and rule.fullmatch(lines[start].rstrip("\n"))
-                        and rule.fullmatch(candidate)
-                    ):
-                        end = closing + 1
-                        break
-                    if re.match(r"^[ \t]*(?:[Tt]able:|:)\s", candidate):
-                        break
-                    if (
-                        closing > idx + 1
-                        and not lines[closing - 1].strip()
-                        and candidate.strip()
-                        and not re.search(r" {2,}|\t", candidate)
-                    ):
-                        break
-                    closing += 1
-                if end == idx + 1:
-                    while (
-                        end < len(lines)
-                        and wrappable[end]
-                        and lines[end].strip()
-                    ):
-                        end += 1
-            else:
-                idx += 1
-                continue
-            if end == idx + 1 and start == idx:
-                idx += 1
-                continue
-            # Include an adjacent caption paragraph on either side.
-            for direction in (-1, 1):
-                pos = start - 1 if direction == -1 else end
-                while 0 <= pos < len(lines) and not lines[pos].strip():
-                    pos += direction
-                if direction == -1:
-                    first = pos
-                    while (
-                        first > 0
-                        and lines[first - 1].strip()
-                        and wrappable[first - 1]
-                    ):
-                        first -= 1
-                    if first >= 0 and re.match(
-                        r"^[ \t]*(?:[Tt]able:|:)\s", lines[first]
-                    ):
-                        start = first
-                elif pos < len(lines) and re.match(
-                    r"^[ \t]*(?:[Tt]able:|:)\s", lines[pos]
-                ):
-                    while (
-                        pos < len(lines)
-                        and wrappable[pos]
-                        and lines[pos].strip()
-                    ):
-                        pos += 1
-                    end = pos
-            wrappable[start:end] = [False] * (end - start)
-            idx = end
+        exclude_markdown_tables(lines, wrappable)
         for idx in range(len(lines) - 1):
             if wrappable[idx] and wrappable[idx + 1] and lines[idx].strip():
                 if re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*\n?", lines[idx + 1]):

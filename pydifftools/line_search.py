@@ -8,6 +8,8 @@ from pathlib import Path
 
 from lxml import html
 
+from .wrap_sentences import exclude_markdown_tables
+
 
 BLOCKS = "//p | //li[not(p)] | //dt | //dd[not(p)] | //td | //th"
 SPACE = re.compile(r"[ \t\r\n\f]+")
@@ -38,6 +40,10 @@ def mark_source_lines(staged, source):
     ).get_matching_blocks():
         provenance.update((b + i, a + i + 1) for i in range(size))
     # }}}
+    # A marker in a table cell misaligns its columns, so pandoc stops
+    # recognizing the table: skip tables exactly as wmatch does.
+    markable = [True] * len(lines)
+    exclude_markdown_tables(lines, markable)
     fence = None
     yaml = bool(lines and lines[0].strip() == "---")
     for index, line in enumerate(lines):
@@ -62,7 +68,7 @@ def mark_source_lines(staged, source):
             elif fence is None:
                 fence = kind
             continue
-        if fence or index not in provenance or re.match(
+        if fence or not markable[index] or index not in provenance or re.match(
             r"^\s*(?:#|<|\[.+?\]:|[=-]+\s*$)|^ {4}|^\t", line
         ):
             continue

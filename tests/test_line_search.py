@@ -292,3 +292,36 @@ def test_markers_survive_crossref_and_multiline_math(tmp_path):
     assert [line for _, _, points in entries for _, line in points] == [
         3, 4, 7, 8,
     ]
+
+
+def test_table_rows_are_not_marked(tmp_path):
+    # A marker inside a table cell misaligns its columns, so pandoc stops
+    # recognizing the table. Every pandoc table style stays unmarked.
+    source = tmp_path / "table.md"
+    original = (
+        "Before table.\n\n"
+        "+---------+---------+\n"
+        "| Alpha   | tau / ns|\n"
+        "+:=======:+:========+\n"
+        "| one     | two     |\n"
+        "+---------+---------+\n\n"
+        "| Gamma | Delta |\n"
+        "|-------|-------|\n"
+        "| three | four  |\n\n"
+        "  Right     Left\n"
+        "-------     ------\n"
+        "     12     a b\n\n"
+        "-------------------\n"
+        "Centered   Default\n"
+        "---------- -------\n"
+        "  First    row of\n"
+        "           text\n"
+        "-------------------\n\n"
+        "Table: a caption\n\n"
+        "After table.\n"
+    )
+    source.write_text(original)
+    marked, nonce = mark_source_lines(original, source)
+    marked_lines = [n for n, line in enumerate(marked.splitlines(), 1)
+                    if nonce in line]
+    assert marked_lines == [1, 26]
