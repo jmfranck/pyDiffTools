@@ -403,6 +403,7 @@ def protect_image_targets(text, restore=False):
     # }}}
 
 
+# also used by: line_search.mark_source_lines.
 def exclude_markdown_tables(lines, wrappable):
     """Clear wrappable for every pandoc table row and its caption."""
     columns = re.compile(r"^[ \t]*-+(?:[ \t]+-+)+[ \t]*$")
@@ -1689,7 +1690,8 @@ def markdown_lint_issues_from_text(
         line = raw_line.rstrip("\r\n")
         last_character = offset + len(line) - 1
         offset += len(raw_line)
-        if re.search(r"(?<! ) $", line) and not any(
+        # An odd run of backslashes escapes the final space in Pandoc.
+        if re.search(r"(?<!\\)(?:\\\\)*(?<! ) $", line) and not any(
             start <= last_character < stop for start, stop in protected
         ):
             issues.append((
@@ -2017,8 +2019,9 @@ def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
                 )
     # }}}
     # {{{ Short added lines join last, so they include any fragment created
-    # by the optional wrap. A join uses the hard maximum, not the desired
-    # width. Prefer a changed neighbor, then the shorter combined line.
+    # by the optional wrap. A short line has one to three words and fits in
+    # half the desired width. A join must fit the hard maximum. Prefer a
+    # changed neighbor, then the shorter combined line.
     active = set()
     position = 0
     for row, text in enumerate(rows):
@@ -2067,9 +2070,11 @@ def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
             ):
                 continue
             for short, neighbor in ((row, row + 1), (row + 1, row)):
-                if short in active and 0 < len(
-                    WORD.findall(prose_words[short])
-                ) < 3:
+                if (
+                    short in active
+                    and len(rows[short].rstrip()) <= desired // 2
+                    and 0 < len(WORD.findall(prose_words[short])) <= 3
+                ):
                     candidates.append((
                         neighbor not in active, len(joined.rstrip()), row,
                         len(right.rstrip()),

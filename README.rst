@@ -304,10 +304,10 @@ included are (listed in order of fun/utility):
     * ``cpb`` and ``wmatch`` share a matcher that finds changed hunks, aligns
       their words using Git's minimal diff, and restores reference whitespace.
       The source parser identifies protected Markdown for the matcher and
-      wrapper. A short line (three words or fewer) that is still in the diff
-      joins one neighbour when the joined line fits in the desired width.
-      It can join an unchanged neighbour, and prefers a break already
-      joined in the edit since that keeps the edit's layout.
+      wrapper. In ``cpb``, an added line can join a neighbour if it has one
+      to three words, is at most half the desired width, and the joined line
+      fits within the maximum width. Prefer a changed neighbour, then the
+      shorter combined line.
       ``--desired-width`` (default 45) limits the width of
       lines created by removing existing breaks to match Git where the
       words still differ; such a break is retained when joining would exceed

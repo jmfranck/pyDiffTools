@@ -137,13 +137,13 @@ def test_general_width_applies_to_stable_git_prose(tmp_path):
 
 def test_cpb_passes_desired_width_to_optional_wrap(tmp_path):
     reference = "These stable words describe this synthesized interface"
-    current = reference + " with three words.\n"
+    current = reference + " with four small words.\n"
     new = tmp_path / "new.md"
     new.write_text(reference + ".\n")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "add", new.name], check=True)
     for desired, expected in [
-        (45, reference + "\nwith three words.\n"), (79, current),
+        (45, reference + "\nwith four small words.\n"), (79, current),
     ]:
         new.write_text(current)
         autofix_markdown_file(

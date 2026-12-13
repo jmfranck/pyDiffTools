@@ -175,6 +175,31 @@ def test_double_trailing_space_hard_break_is_allowed():
     assert markdown_lint_issues_from_text(source, wrapnumber=55) == []
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+@pytest.mark.parametrize("diff", [False, True])
+def test_autofix_keeps_terminal_escaped_space(tmp_path, ending, diff):
+    reference = ending.join((
+        "First sentence. Freezing vs.\\ ",
+        "shedding continues here.",
+        "Two literal backslashes \\\\ ",
+        "",
+    ))
+    path = committed_source(tmp_path, reference)
+    assert [
+        line for line, message in markdown_lint_issues_from_text(reference, 79)
+        if message.startswith("trailing space:")
+    ] == [3]
+
+    autofix_markdown_file(path, wrapnumber=79, git_index=diff)
+    assert path.read_bytes().decode() == ending.join((
+        "First sentence.",
+        "Freezing vs.\\ ",
+        "shedding continues here.",
+        "Two literal backslashes \\\\",
+        "",
+    ))
+
+
 @pytest.mark.parametrize("spaces", ["  ", "   "])
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 @pytest.mark.parametrize("diff", [False, True])
@@ -929,8 +954,8 @@ def test_appended_words_restore_head_lines_and_stay_within_width(tmp_path):
         "three hyperfine lines, and of the\n"
     ) in fixed
     assert "development of a script\nin a few lines\n" in fixed
-    assert "of these spectra\nacross all samples.\n" in fixed
-    assert numstat(path) == (4, 1)
+    assert "of these spectra across all samples.\n" in fixed
+    assert numstat(path) == (3, 1)
 
 
 def test_cpb_lints_reference_lines_before_diff_cleanup(tmp_path):
@@ -958,6 +983,41 @@ def test_cpb_short_added_line_uses_diff_then_width(tmp_path, previous_changed):
     assert path.read_text() == (
         previous + " upon\n" + following if previous_changed
         else previous + "\nupon " + following
+    )
+
+
+@pytest.mark.parametrize(
+    "fragment, desired_width, joins",
+    [
+        ("distribution [@Rice1944MatAnaRan],", 45, False),
+        ("distribution [@Rice1944MatAnaRan],", 67, False),
+        ("distribution [@Rice1944MatAnaRan],", 68, True),
+        ("the full distribution,", 45, True),
+        ("a sum of terms,", 45, False),
+    ],
+)
+def test_cpb_short_added_line_checks_word_count_and_width(
+    tmp_path, fragment, desired_width, joins,
+):
+    baseline = "Earlier paragraph.\n\n"
+    source = baseline + (
+        "Because $\\Delta_k$ is the length of a\n"
+        "difference vector that contains noise,\n"
+        "it follows a noncentral $\\chi$ (*i.e.*, Rice)\n"
+        f"{fragment}\n"
+        "which is the multidimensional analog of the\n"
+        "folded normal distribution of a component.\n"
+    )
+    path = committed_source(tmp_path, baseline)
+    path.write_text(source)
+
+    autofix_markdown_file(
+        path, wrapnumber=79, git_index=True, desired_width=desired_width,
+    )
+
+    assert path.read_text() == (
+        source.replace(f"{fragment}\nwhich", f"{fragment} which")
+        if joins else source
     )
 
 
@@ -1136,13 +1196,14 @@ def test_rm_esr_restores_full_head_lines_in_rewritten_sentence(
 
     report = autofix_markdown_file(path, wrapnumber=79, git_head=True)
 
-    # Restore the ESR and capillary lines. The three-word "employ a setup"
-    # exceeds the short-line join threshold.
+    # Restore the ESR and capillary lines before considering short joins.
     expected = edited.replace(
         "the ESR measurements presented in the main text\nemploy",
         "the ESR measurements\npresented in the main text\nemploy",
     ).replace("tube (1.50", "tube\n(1.50")
-    assert path.read_text() == expected
+    assert path.read_text() == expected.replace(
+        "main text\nemploy", "main text employ",
+    )
     assert report["fixes"] and report["layout"] == []
     from pydifftools.match_spaces import run
 
@@ -1151,8 +1212,7 @@ def test_rm_esr_restores_full_head_lines_in_rewritten_sentence(
     matched = tmp_path / "matched.md"
     matched.write_text(edited)
     run([str(reference), str(matched)])
-    # wmatch must retain the restored ESR line, which splits the new diff
-    # into separate hunks; only CPB can join across that unchanged line.
+    # wmatch leaves the eligible three-word fragment on its own line.
     assert matched.read_text() == expected.replace(
         "vibrations, the ESR", "vibrations, the\nESR",
     )
