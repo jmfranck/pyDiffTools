@@ -197,7 +197,7 @@ def word_export(source, baseline=None, target=None, legacy=False):
                 # as well, for correspondence with rendered text.
                 words.extend(
                     "<literal>" + repr(line)
-                    for prose, line in classify_lines(block.text, strict=False)
+                    for prose, line in classify_lines(block.text)
                     if not prose and line.strip()
                 )
                 for token in re.findall(

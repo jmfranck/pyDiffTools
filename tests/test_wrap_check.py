@@ -418,6 +418,65 @@ def test_unclosed_html_comment_is_reported_at_end_of_file():
     assert not markdown_lint_issues_from_text("<!-- valid -->\n")
 
 
+def test_cpb_preserves_multiline_code_in_an_html_span_in_a_list(tmp_path):
+    item = (
+        '1. Select <span style="color:red">`Process -> Binary -> Convert to\n'
+        "   Mask`</span>.\n"
+    )
+    source = tmp_path / "thesis.md"
+    source.write_text(item)
+
+    report = autofix_markdown_file(source, wrapnumber=28, git_index=True)
+
+    assert report["warnings"] == []
+    assert source.read_text() == (
+        "1. Select [`Process -> Binary -> Convert to\n"
+        '   Mask`]{style="color:red"}.\n'
+    )
+
+
+def test_cpb_converts_nested_spans_and_preserves_literal_examples(tmp_path):
+    source = tmp_path / "spans.md"
+    source.write_text(
+        "<span\n"
+        " id=outer class='one two'>Before <span title='a \" > b'>"
+        "`]`</span> after</span>.\n\n"
+        "Literal `<span>example</span>`.\n\n"
+        "<span>First paragraph.\n\nSecond paragraph.</span>\n"
+    )
+
+    report = autofix_markdown_file(source, wrapnumber=100, git_index=True)
+
+    assert report["warnings"] == []
+    assert source.read_text() == (
+        '[Before [`]`]{title="a &quot; > b"} after]{id="outer" '
+        'class="one two"}.\n\n'
+        "Literal `<span>example</span>`.\n\n"
+        "<span>First paragraph.\n\nSecond paragraph.</span>\n"
+    )
+    assert not autofix_markdown_file(
+        source, wrapnumber=100, git_index=True,
+    )["fixes"]
+
+
+def test_cpb_checks_html_closure_after_wrapping(tmp_path):
+    source = tmp_path / "thesis.md"
+    source.write_text(
+        "```html\n<example>\n```\n\n"
+        "Ordinary prose with enough words to wrap here "
+        '<span title=">">.\n'
+        "Use `<code-example>` and <br>.\n"
+    )
+
+    report = autofix_markdown_file(source, wrapnumber=28, git_index=True)
+
+    assert report["fixes"]
+    assert [(issue["kind"], issue["delimiter"])
+            for issue in report["warnings"]] == [("tag", "<span")]
+    issue = report["warnings"][0]
+    assert "<span" in source.read_text().splitlines()[issue["line"] - 1]
+
+
 def test_unclosed_markers_inside_code_are_ignored():
     content = (
         "Use `<!--` and `$` as literal examples.\n\n"

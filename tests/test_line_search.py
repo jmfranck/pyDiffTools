@@ -24,6 +24,21 @@ def test_malformed_mfs_suggests_vimrc(args, capsys):
     assert "shellescape(expand('%:p'), 1)" in message
 
 
+def test_source_line_markers_stay_outside_multiline_html_tags(tmp_path):
+    source = tmp_path / "thesis.md"
+    original = (
+        'Select <span title="a > b"\n'
+        'style="color:red">Image Duplicate</span>.\n'
+    )
+    source.write_text(original)
+
+    marked, nonce = mark_source_lines(original, source)
+
+    assert f"{nonce}0000002Xstyle" not in marked
+    assert f"{nonce}0000002XDuplicate" in marked
+    assert re.sub(nonce + r"\d+X", "", marked) == original
+
+
 def test_line_map_strips_rendered_prefixes(tmp_path):
     if not shutil.which("pandoc"):
         pytest.skip("pandoc is unavailable")

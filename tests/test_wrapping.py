@@ -44,7 +44,10 @@ from pydifftools.wrap_sentences import (
             "custom: value\n"
             "---\n"
         ),
-        "<div>\nlong content with $$ symbols\n\nmore content\n</div>\n",
+        (
+            "<div>\nlong content with `<literal>` and $$ symbols\n"
+            "\nmore content\n</div>\n"
+        ),
     ],
 )
 def test_wr_preserves_blocks_and_wraps_adjacent_prose(tmp_path, block):
@@ -195,8 +198,16 @@ def test_inline_math_prefers_both_boundaries():
         wrap_prose(r"alpha beta \$x\$ gamma delta epsilon", 20).splitlines()[0]
         == r"alpha beta \$x\$"
     )
-    # Preferences do not make a long expression indivisible.
-    assert "\n" in wrap_prose("$alpha + beta + gamma + delta + epsilon$", 15)
+    # An inline expression stays intact even when it exceeds the width.
+    assert wrap_prose("$alpha + beta + gamma + delta + epsilon$", 15) == (
+        "$alpha + beta + gamma + delta + epsilon$"
+    )
+
+
+@pytest.mark.parametrize("delimiter", ["`", "$"])
+def test_wrap_keeps_inline_code_and_math_intact(delimiter):
+    atom = f"{delimiter}alpha beta.  gamma delta{delimiter}"
+    assert wrap_prose(f"Before {atom} after", 15) == f"Before\n{atom}\nafter"
 
 
 def test_math_and_table_contents_are_not_parsed_as_html(tmp_path):

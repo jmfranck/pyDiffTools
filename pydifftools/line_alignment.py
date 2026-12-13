@@ -248,7 +248,9 @@ def align_line_breaks(
             masked = _mask_html_comments(full_source)
             rows = text.splitlines(keepends=True)
             issues = {}
-            classified = classify_lines(masked, filetype, strict=False)
+            classified = classify_lines(
+                masked, filetype, protect_multiline=True,
+            )
             flags = [
                 allowed and (row in eligible or (
                     not preserve_reference_lines
@@ -269,7 +271,7 @@ def align_line_breaks(
                 if allowed:
                     for line, message in check_prose(
                         span, width, punctuation_slop, offset,
-                        overflow_words=0,
+                        overflow_words=0, markdown=filetype == "markdown",
                     ):
                         issues.setdefault(line, message)
                 offset += span.count("\n")
@@ -306,7 +308,7 @@ def align_line_breaks(
     boundaries = [0]
     syntax = parse_source(current)
     for row, (allowed, line) in enumerate(classify_lines(
-        _mask_spans(current, syntax.comments), filetype, strict=False,
+        _mask_spans(current, syntax.comments), filetype,
         targets=syntax.image_targets,
     )):
         region = bisect_left(region_starts, starts[row + 1]) - 1

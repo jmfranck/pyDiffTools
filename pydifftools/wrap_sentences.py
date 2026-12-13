@@ -3,7 +3,7 @@ import re
 import subprocess
 import sys
 import itertools
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 
 from .command_registry import register_command
@@ -13,6 +13,24 @@ from .wrapping_options import (
 )
 
 DISPLAY_MATH = re.compile(r"(?<!\\)(?:\\\\)*(\$\$)")
+HTML_TAG = re.compile(
+    r"""<(?P<closing>/)?(?P<name>[A-Za-z][\w-]*(?::[A-Za-z][\w-]*)*)"""
+    r"""(?P<attributes>(?:\s+[^\s"'<>/=`]+"""
+    r"""(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)"""
+    r"""\s*(?P<self_closing>/)?>"""
+)
+PANDOC_SPAN_ATTRIBUTES = re.compile(
+    r"""\{(?:[^{}"'\\]|\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\}"""
+)
+HTML_RAW_BLOCK = frozenset(("div", "pre", "script", "style", "textarea"))
+HTML_VOID = frozenset(
+    "area base br col embed hr img input link meta param source track wbr"
+    .split()
+)
+HTML_OPTIONAL_END = frozenset(
+    "html head body li dt dd p rt rp optgroup option colgroup "
+    "thead tbody tfoot tr td th".split()
+)
 
 # Shared with wrchk so the two commands agree on what a paragraph, a
 # sentence boundary, and a LaTeX structural macro look like.
@@ -20,9 +38,7 @@ PARAGRAPH_SPLIT = re.compile(r"(\n(?:[ \t]*\n)+)")
 # A sentence ends at '.', '.)', '!' or '?' preceded by 3 characters that are
 # not themselves sentence-ending punctuation -- a crude guard against
 # treating "e.g." or "..." as a sentence break.
-SENTENCE_END = r"[^.!?]{3}(?:\.\)?|[!?])"
-SENTENCE_SPLIT = re.compile("(" + SENTENCE_END + r")[ \n]")
-SENTENCE_BOUNDARY = re.compile("(" + SENTENCE_END + r")([ \n])")
+SENTENCE_BOUNDARY = re.compile(r"([^.!?]{3}(?:\.\)?|[!?]))([ \n])")
 # A word is a run of non-space characters, except that an attribute block
 # attached to a figure's closing ")" (or any "{#id ...}" block) stays inside
 # the word, so a break never lands inside a pandoc-crossref marker.
@@ -83,10 +99,10 @@ class MarkdownBlock:
             len(self.continuation.expandtabs(4)),
         )
 
-    def restore(self, body, *, strict=True):
+    def restore(self, body):
         output = []
         paragraph_start = True
-        classified = classify_lines(body, strict=strict)
+        classified = classify_lines(body, protect_multiline=True)
         for idx, (allowed, line) in enumerate(classified):
             prefix = self.prefix if idx == 0 else self.continuation
             if self.kind == "lazy_quote":
@@ -111,7 +127,7 @@ def markdown_blocks(text, *, targets=None):
     if not lines:
         return []
     allowed = [
-        flag for flag, _ in classify_lines(text, strict=False, targets=targets)
+        flag for flag, _ in classify_lines(text, targets=targets)
     ]
     marker = re.compile(
         r"^( {0,3})(>|:|[-+*]|[0-9]+[.)])([ \t]+|(?<=>)|(?=\n?$))"
@@ -304,7 +320,9 @@ def wrap_blocks(blocks, wrapnumber, punctuation_slop=20, indent_amount=0):
                 )
             )
         else:
-            classified = classify_lines(block.text, normalize_math=True)
+            classified = classify_lines(
+                block.text, normalize_math=True, protect_multiline=True,
+            )
             for allowed, group in itertools.groupby(
                 classified, key=lambda x: x[0]
             ):
@@ -362,11 +380,6 @@ def match_paren(thistext, pos, opener="{"):
     return pos
 
 
-def image_target_spans(text):
-    """Locate image destinations and attached attributes in source text."""
-    return markdown_syntax(text).image_targets if "![" in text else []
-
-
 def protect_image_targets(text, restore=False):
     # {{{ Protect image syntax while retaining source offsets.
     # Mark the closing bracket and final delimiter in a separate range so
@@ -379,7 +392,9 @@ def protect_image_targets(text, restore=False):
             else c
             for c in text
         )
-    for end, stop in reversed(image_target_spans(text)):
+    if "![" not in text:
+        return text
+    for end, stop in reversed(markdown_syntax(text).image_targets):
         text = text[:end] + chr(ord(text[end]) + 0xF0100) + "".join(
             chr(ord(c) + 0xF0000) if ord(c) < 128 else c
             for c in text[end + 1:stop - 1]
@@ -504,16 +519,17 @@ def classify_lines(
     text,
     filetype="markdown",
     normalize_math=False,
-    strict=True,
     *,
     targets=None,
+    protect_multiline=False,
 ):
     """Return (wrappable, line) pairs with original line endings and text."""
     lines = text.splitlines(keepends=True)
     scan_lines = lines
     if filetype == "markdown":
         # Targets are syntax even when their contents resemble HTML or math.
-        targets = image_target_spans(text) if targets is None else targets
+        syntax = markdown_syntax(text)
+        targets = syntax.image_targets if targets is None else targets
         if targets:
             scan_lines = _mask_spans(text, targets, "\0").splitlines(
                 keepends=True
@@ -594,40 +610,18 @@ def classify_lines(
                 if re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*\n?", lines[idx + 1]):
                     wrappable[idx : idx + 2] = [False, False]
         # }}}
-        # {{{ preserve HTML outside tables and math
-        idx = 0
-        in_math = False
-        while idx < len(lines):
-            if not wrappable[idx] and not in_math:
-                idx += 1
-                continue
-            line = scan_lines[idx]
-            dollars = list(DISPLAY_MATH.finditer(line))
-            match = re.search(r"<(\w+)(?:\s[^>]*)?>", line)
-            if in_math or (
-                dollars and (not match or dollars[0].start() < match.start())
-            ):
-                wrappable[idx] = True
-                if len(dollars) % 2:
-                    in_math = not in_math
-            elif match:
-                opener = "<" + match[1]
-                pos = match.start()
-                remaining = "".join(scan_lines[idx:])
-                try:
-                    stop = match_paren(remaining, pos, opener)
-                except RuntimeError:
-                    if strict:
-                        raise
-                    # Container prefixes can hide a fence around literal HTML.
-                    # Validate after removing those prefixes instead.
-                    idx += 1
-                    continue
-                end = idx + remaining[:stop].count("\n") + 1
-                wrappable[idx:end] = [False] * (end - idx)
-                idx = end
-                continue
-            idx += 1
+        # {{{ Keep raw HTML blocks and existing multiline inline syntax.
+        # A standalone raw block uses its own boundary. Tag validation
+        # happens on the whole document after reflow.
+        offsets = [0, *itertools.accumulate(map(len, lines))]
+        protected = syntax.html_blocks + (
+            syntax.inline_wrap_spans(text) if protect_multiline else []
+        )
+        for start, stop in protected:
+            first = bisect_right(offsets, start) - 1
+            last = bisect_left(offsets, stop)
+            if last > first + 1:
+                wrappable[first:last] = [False] * (last - first)
         # }}}
     # {{{ isolate display math only in otherwise wrappable content
     result = []
@@ -764,6 +758,63 @@ def _next_break(words, wrapnumber, punctuation_slop, boundaries, offset):
     return max(candidates) if candidates else upto
 
 
+def _prose_matches(pattern, text, protected, group=0, *, start=0, stop=None):
+    """Find syntax boundaries outside the protected source ranges."""
+    for match in pattern.finditer(
+        text, start, len(text) if stop is None else stop,
+    ):
+        position = match.start(group)
+        index = bisect_right(protected, (position, len(text))) - 1
+        if index < 0 or position >= protected[index][1]:
+            yield match
+
+
+def _prose_fragments(text, start, stop, protected):
+    """Yield the prose and standalone LaTeX macros in a sentence."""
+    position = start
+    for match in _prose_matches(
+        LATEX_MACRO_SPLIT, text, protected, start=start, stop=stop,
+    ):
+        if position < match.start():
+            yield position, text[position:match.start()]
+        yield match.start(), match[0]
+        position = match.end()
+    if position < stop:
+        yield position, text[position:stop]
+
+
+def _word_ranges(text, offset, protected):
+    """Merge words separated by whitespace inside an inline construct."""
+    ranges = []
+    for word in WORD.finditer(text):
+        start, stop = word.span()
+        if ranges:
+            previous_end = offset + ranges[-1][1]
+            index = bisect_right(protected, (previous_end, float("inf"))) - 1
+            if index >= 0 and offset + start < protected[index][1]:
+                ranges[-1] = ranges[-1][0], stop
+                continue
+        ranges.append((start, stop))
+    return ranges
+
+
+def _inline_boundaries(text, protected, starts, words):
+    """Prefer breaks beside both kinds of inline Markdown delimiters."""
+    if not protected:
+        return set()
+    first = {start: index - 1 for index, start in enumerate(starts) if index}
+    last = {start + len(word): index
+            for index, (start, word) in enumerate(zip(starts, words))}
+    boundaries = set()
+    for start, stop in protected:
+        if text[start] in "$`":
+            if start in first:
+                boundaries.add(first[start])
+            if stop in last:
+                boundaries.add(last[stop])
+    return boundaries
+
+
 def wrap_prose(
     text,
     wrapnumber=45,
@@ -789,24 +840,37 @@ def wrap_prose(
             continue
         leading = "\n" if paragraph.startswith("\n") else ""
         trailing = "\n" if paragraph.endswith("\n") else ""
-        parts = SENTENCE_SPLIT.split(paragraph.strip("\n"))
-        sentences = [
-            parts[j] + (parts[j + 1] if j + 1 < len(parts) else "")
-            for j in range(0, len(parts), 2)
-        ]
-        sentences = [
-            part
-            for sentence in sentences
-            for part in LATEX_MACRO_SPLIT.split(sentence)
-        ]
+        stripped = paragraph.strip("\n")
+        protected = markdown_syntax(stripped).inline_wrap_spans(stripped) if (
+            filetype == "markdown"
+        ) else []
+        sentences = []
+        start = 0
+        for match in _prose_matches(
+            SENTENCE_BOUNDARY, stripped, protected, 2,
+        ):
+            sentences.extend(_prose_fragments(
+                stripped, start, match.end(1), protected,
+            ))
+            start = match.end()
+        sentences.extend(_prose_fragments(
+            stripped, start, len(stripped), protected,
+        ))
         lines = []
         indentation = 0
-        for sentence in sentences:
+        for position, sentence in sentences:
+            ranges = _word_ranges(sentence, position, protected)
+            raw = [sentence[a:b] for a, b in ranges]
             words = [
-                re.sub(r"\s+", " ", word) for word in WORD.findall(sentence)
-            ]
+                re.sub(r"\s+", " ", word) for word in raw
+            ] if filetype == "latex" else raw
             prose = [IMAGE_SYNTAX.sub("", word) for word in words]
-            boundaries = _math_boundaries(prose)
+            boundaries = (
+                _inline_boundaries(
+                    stripped, protected, [position + a for a, _ in ranges],
+                    raw,
+                ) if filetype == "markdown" else _math_boundaries(prose)
+            )
             if filetype == "latex":
                 indentation = 0
             offset = 0
@@ -939,6 +1003,12 @@ def wr(
             punctuation_slop,
             indent_amount,
         )
+        if issues := [
+            f"{issue['line']}: {issue['message']}"
+            for issue in unclosed_markdown_spans(result)
+            if issue["kind"] == "tag"
+        ]:
+            raise RuntimeError("\n".join(issues))
     else:
         classified = classify_lines(alltext, filetype, normalize_math=True)
         lines = []
@@ -976,6 +1046,7 @@ class ProseBreak:
 def prose_breaks(
     content, wrapnumber, punctuation_slop, line_start=1, overflow_words=0,
     *, all_breaks=False, editable_rows=None, hard_width_rows=(),
+    markdown=False,
 ):
     """Report source lines in `content` that break wr's rules.
 
@@ -1002,26 +1073,27 @@ def prose_breaks(
             continue
         stripped = paragraph.strip("\n")
         source = protect_image_targets(stripped, restore=True)
+        protected = markdown_syntax(stripped).inline_wrap_spans(stripped) if (
+            markdown
+        ) else []
         leading_newlines = len(paragraph) - len(paragraph.lstrip("\n"))
         para_line = line + leading_newlines
         newlines = (
             [match.start() for match in re.finditer("\n", source)]
             if hard_width_rows or editable_rows is not None else []
         )
-        if hard_width_rows:
-            parts = []
-            previous = 0
-            for match in SENTENCE_BOUNDARY.finditer(stripped):
+        parts = []
+        previous = 0
+        for match in _prose_matches(
+            SENTENCE_BOUNDARY, stripped, protected, 2,
+        ):
+            if hard_width_rows:
                 row = para_line - 1 + bisect_left(newlines, match.start(2))
                 if match[2] == " " and row in hard_width_rows:
                     continue
-                parts.extend((
-                    stripped[previous:match.start()], *match.groups(),
-                ))
-                previous = match.end()
-            parts.append(stripped[previous:])
-        else:
-            parts = SENTENCE_BOUNDARY.split(stripped)
+            parts.extend((stripped[previous:match.start()], *match.groups()))
+            previous = match.end()
+        parts.append(stripped[previous:])
         sentences, separators = [], []
         for j in range(0, len(parts), 3):
             if j + 2 < len(parts):
@@ -1032,14 +1104,18 @@ def prose_breaks(
         offset = 0
         for k, sentence in enumerate(sentences):
             sentence_start = offset
-            frag_offset = sentence_start
-            for fragment in LATEX_MACRO_SPLIT.split(sentence):
+            for frag_offset, fragment in _prose_fragments(
+                stripped, sentence_start, sentence_start + len(sentence),
+                protected,
+            ):
                 if fragment:
                     # {{{ check line lengths within this sentence fragment
                     words, positions = [], []
-                    for match in WORD.finditer(fragment):
-                        words.append(match.group())
-                        positions.append(frag_offset + match.start())
+                    for start, stop in _word_ranges(
+                        fragment, frag_offset, protected,
+                    ):
+                        words.append(fragment[start:stop])
+                        positions.append(frag_offset + start)
                     if words:
                         ends = positions[1:] + [frag_offset + len(fragment)]
                         breaks_after = [
@@ -1059,7 +1135,11 @@ def prose_breaks(
                                 ),
                             )
                         ]
-                        boundaries = _math_boundaries(prose)
+                        boundaries = (
+                            _inline_boundaries(
+                                stripped, protected, positions, words,
+                            ) if markdown else _math_boundaries(prose)
+                        )
                         fragment_offset = 0
                         while fragment_offset < len(words):
                             actual_end = fragment_offset
@@ -1150,7 +1230,6 @@ def prose_breaks(
                                     continue
                             fragment_offset = actual_end + 1
                     # }}}
-                frag_offset += len(fragment)
             offset += len(sentence)
             if k < len(separators):
                 sep = separators[k]
@@ -1180,10 +1259,12 @@ def prose_breaks(
 
 def check_prose(
     content, wrapnumber, punctuation_slop, line_start=1, overflow_words=0,
+    *, markdown=False,
 ):
     return sorted(
         (edit.line, edit.message) for edit in prose_breaks(
             content, wrapnumber, punctuation_slop, line_start, overflow_words,
+            markdown=markdown,
         )
     )
 
@@ -1197,7 +1278,7 @@ def _iter_classified_spans(text, filetype, line_start=1):
     """
     # normalizing math can add lines (e.g. splitting "$${#eq:x}"), which
     # would shift every reported line number after it
-    classified = classify_lines(text, filetype)
+    classified = classify_lines(text, filetype, protect_multiline=True)
     line = line_start
     for wrappable, group in itertools.groupby(classified, key=lambda x: x[0]):
         content = "".join(l for _, l in group)
@@ -1237,8 +1318,20 @@ class MarkdownSyntax:
     image_targets: list = field(default_factory=list)
     literal: list = field(default_factory=list)
     inline_code: list = field(default_factory=list)
+    html_tags: list = field(default_factory=list)
+    html_blocks: list = field(default_factory=list)
+    inline_attributes: list = field(default_factory=list)
     unfinished_comment: int | None = None
     unfinished_math: tuple | None = None
+
+    def inline_wrap_spans(self, content):
+        return sorted(
+            self.inline_code
+            + [(a, b) for a, b in self.equations
+               if content[a:a + 2] != "$$"]
+            + [tag.span() for tag in self.html_tags]
+            + self.inline_attributes
+        )
 
 
 def markdown_syntax(content, initially_open=False):
@@ -1254,10 +1347,18 @@ def markdown_syntax(content, initially_open=False):
     indented_code = False
     previous_blank = True
     offset = 0
-    tokens = re.compile(r"<!--|-->|`+|\$\$|\$|!\[")
+    tokens = re.compile(r"<!--|-->|<|`+|\$\$|\$|!\[|(?<=\])\{")
+    tag_end = 0
+    raw_html_end = 0
+    raw_html_close = 0
+    raw_text = False
     for line in content.splitlines(keepends=True):
         opening = re.match(r"^[ \t]*(`{3,}|~{3,})", line)
-        if start is None and inline_code is None and math is None:
+        if (
+            offset >= tag_end and (not raw_text or offset >= raw_html_end)
+            and start is None and inline_code is None
+            and math is None
+        ):
             if fence is None:
                 indented = line.startswith(("    ", "\t"))
                 if indented_code and not indented and line.strip():
@@ -1285,12 +1386,20 @@ def markdown_syntax(content, initially_open=False):
         for token in tokens.finditer(line):
             value = token[0]
             position = offset + token.start()
+            if position < tag_end:
+                continue
+            if position < raw_html_end:
+                if position == raw_html_close:
+                    math = inline_code = None
+                    raw_text = False
+                elif raw_text:
+                    continue
             if (
                 syntax.image_targets and position < syntax.image_targets[-1][1]
                 and any(a <= position < b for a, b in syntax.image_targets)
             ):
                 continue
-            if value in ("$", "$$", "!["):
+            if value in ("$", "$$", "![", "<"):
                 preceding = line[:token.start()]
                 if (len(preceding) - len(preceding.rstrip("\\"))) % 2:
                     continue
@@ -1326,6 +1435,32 @@ def markdown_syntax(content, initially_open=False):
                 math_start = offset + token.start()
             elif value == "<!--":
                 start = offset + token.start()
+            elif value == "{" and (
+                attributes := PANDOC_SPAN_ATTRIBUTES.match(content, position)
+            ):
+                syntax.inline_attributes.append(attributes.span())
+                tag_end = attributes.end()
+            elif value == "<" and (tag := HTML_TAG.match(content, position)):
+                syntax.html_tags.append(tag)
+                tag_end = tag.end()
+                # {{{ Recognize a standalone raw HTML block as a literal.
+                # Its delimiter marks a block boundary. Missing closing
+                # tags are diagnosed separately by the whole-source check.
+                name = tag["name"].lower()
+                if (
+                    position >= raw_html_end and name in HTML_RAW_BLOCK
+                    and not (tag["closing"] or tag["self_closing"])
+                    and not line[:token.start()].strip()
+                ):
+                    closer = re.compile(rf"^[ \t]*</{name}\s*>", re.M | re.I)
+                    if closing := closer.search(content, tag_end):
+                        raw_html_close = closing.start() + len(
+                            closing[0]
+                        ) - len(closing[0].lstrip(" \t"))
+                        raw_html_end = closing.end()
+                        raw_text = name in {"script", "style", "textarea"}
+                        syntax.html_blocks.append((position, raw_html_end))
+                # }}}
             elif value == "![":
                 try:
                     end = match_paren(content, position + 1, "[") + 1
@@ -1389,7 +1524,7 @@ def structural_rows(text, filetype, syntax=None):
         flag and bool(line.strip())
         for (flag, _), line in zip(
             classify_lines(
-                structural, filetype, strict=False,
+                structural, filetype,
                 targets=syntax.image_targets,
             ),
             text.splitlines(keepends=True),
@@ -1433,15 +1568,6 @@ def markdown_wrap_edits(
     syntax = markdown_syntax(content) if syntax is None else syntax
     masked = _mask_spans(content, syntax.comments)
     source_rows = content.splitlines(keepends=True)
-    if kind is not None:
-        # Keep inline code and math atomic in the two mandatory CPB passes.
-        # The mask retains source columns and leaves block syntax visible.
-        masked = _mask_spans(
-            masked, syntax.inline_code + [
-                (begin + 1, end - 1) for begin, end in syntax.equations
-                if content[begin:begin + 2] != "$$"
-            ], fill="x",
-        )
     masked_rows = masked.splitlines(keepends=True)
     offsets = [0, *itertools.accumulate(map(len, source_rows))]
     comment_starts = [start for start, _ in syntax.comments]
@@ -1459,6 +1585,7 @@ def markdown_wrap_edits(
         for edit in prose_breaks(
             span, width, punctuation_slop, line, all_breaks=True,
             editable_rows=editable_rows, hard_width_rows=hard_width_rows,
+            markdown=True,
         ):
             if kind is not None and edit.kind != kind:
                 continue
@@ -1528,7 +1655,7 @@ def markdown_wrap_edits(
 
 def markdown_lint_issues_from_text(
     content, wrapnumber=45, punctuation_slop=20, overflow_words=0,
-    *, check_wrapping=True, syntax=None,
+    *, check_wrapping=True, check_closures=True, syntax=None,
 ):
     """Return Markdown writing issues, including unfinished source spans."""
     syntax = markdown_syntax(content) if syntax is None else syntax
@@ -1539,17 +1666,25 @@ def markdown_lint_issues_from_text(
         )
         for issue in check_prose(
             span, width, punctuation_slop, line, overflow_words,
+            markdown=True,
         )
     ] if check_wrapping else []
-    issues.extend(
-        (issue["line"], issue["message"])
-        for issue in unclosed_markdown_spans(content, syntax=syntax)
-    )
+    if check_closures:
+        issues.extend(
+            (issue["line"], issue["message"])
+            for issue in unclosed_markdown_spans(content, syntax=syntax)
+        )
     # {{{ report single trailing spaces, misspelled comment tags and
     # detached crossref markers
     offset = 0
-    protected = syntax.comments + syntax.image_targets + syntax.literal
-    tag_lines = _mask_spans(content, protected).splitlines()
+    protected = (
+        syntax.comments + syntax.image_targets + syntax.literal
+        + syntax.equations + syntax.inline_attributes
+        + [tag.span() for tag in syntax.html_tags]
+    )
+    tag_lines = _mask_spans(
+        content, syntax.comments + syntax.image_targets + syntax.literal,
+    ).splitlines()
     for number, raw_line in enumerate(content.splitlines(keepends=True), 1):
         line = raw_line.rstrip("\r\n")
         last_character = offset + len(line) - 1
@@ -1611,7 +1746,51 @@ def unclosed_markdown_spans(content, math_line_limit=50, *, syntax=None):
                 "math", start, delimiter,
                 f"unclosed math: add the matching '{delimiter}' to close it",
             )
+    for tag, message in _html_tag_pairs(syntax.html_tags)[1]:
+        delimiter = ("</" if tag["closing"] else "<") + tag["name"]
+        add_span("tag", tag.start(), delimiter, message)
     return spans
+
+
+def _html_tag_pairs(tags):
+    """Find matched elements and closure issues in the complete source."""
+    pairs, issues = [], []
+    # {{{ HTML void elements and tags with optional closing syntax need
+    # no pair. Recover from crossed tags at the nearest matching opener.
+    pending = []
+    for tag in tags:
+        name = tag["name"].lower()
+        if name in HTML_VOID or name in HTML_OPTIONAL_END:
+            continue
+        if not tag["closing"]:
+            if not tag["self_closing"]:
+                pending.append(tag)
+            continue
+        for index in range(len(pending) - 1, -1, -1):
+            if pending[index]["name"].lower() == name:
+                if index == len(pending) - 1:
+                    pairs.append((pending[index], tag))
+                issues.extend(
+                    (
+                        opened,
+                        f"unclosed HTML tag: add </{opened['name']}> "
+                        f"before </{name}>",
+                    )
+                    for opened in pending[index + 1:]
+                )
+                del pending[index:]
+                break
+        else:
+            issues.append((
+                tag,
+                f"unexpected HTML closing tag: </{name}> has no opener",
+            ))
+    issues.extend(
+        (tag, f"unclosed HTML tag: add </{tag['name']}> to close it")
+        for tag in pending
+    )
+    # }}}
+    return pairs, issues
 
 
 def _continuation_prefix(line):
@@ -1785,7 +1964,8 @@ def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
     syntax = markdown_syntax(content)
     protected = sorted(
         syntax.comments + syntax.equations + syntax.literal
-        + syntax.image_targets
+        + syntax.image_targets + syntax.inline_attributes
+        + [tag.span() for tag in syntax.html_tags]
     )
     protected_starts = [start for start, _ in protected]
     offsets = [0, *itertools.accumulate(map(len, rows))]
@@ -1857,6 +2037,7 @@ def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
     candidates = []
     protected = sorted(
         syntax.equations + syntax.literal + syntax.image_targets
+        + syntax.inline_attributes + [tag.span() for tag in syntax.html_tags]
     )
     protected_starts = [start for start, _ in protected]
     offsets = [0, *itertools.accumulate(map(len, rows))]
@@ -1922,6 +2103,8 @@ def autofix_markdown_file(
     diff selects lines for optional wrapping and short-line joins, in that
     order. Markdown cleanup runs last, immediately before writing the source.
     """
+    from .line_alignment import align_line_breaks, minimal_opcodes
+
     with open(filename, encoding="utf-8", newline="") as fp:
         content = fp.read()
     original = content
@@ -1959,8 +2142,6 @@ def autofix_markdown_file(
                 raise RuntimeError(baseline_error + f"\n{exc}") from exc
         # }}}
     if baseline is not None or git_index or git_head:
-        from .line_alignment import align_line_breaks, minimal_opcodes
-
         # {{{ Alignment and mandatory lint. Keep the reference comparison
         # separate from lint so even a line inherited from the base must
         # satisfy the hard width and sentence rules.
@@ -2033,16 +2214,13 @@ def autofix_markdown_file(
         syntax = markdown_syntax(content)
         issues = markdown_lint_issues_from_text(
             content, wrapnumber=wrapnumber, punctuation_slop=punctuation_slop,
-            check_wrapping=False, syntax=syntax,
+            check_wrapping=False, check_closures=False, syntax=syntax,
         )
         fixable = {}
         for line_number, message in issues:
-            if not message.startswith(
-                ("unclosed math:", "unclosed HTML comment:")
-            ):
-                # a fix only rewrites its own line, so fix one issue per line
-                # per pass and let the next lint catch whatever remains
-                fixable.setdefault(line_number, message)
+            # Fix one issue per line per pass and let the next lint catch
+            # whatever remains.
+            fixable.setdefault(line_number, message)
         if not fixable:
             break
         # work from the bottom up so each inserted line break leaves the
@@ -2069,6 +2247,81 @@ def autofix_markdown_file(
         fixes.extend(reversed(pass_fixes))
     else:
         raise RuntimeError("Too many automatic Markdown fixes were needed.")
+
+    # {{{ Convert matched inline HTML spans after prose layout.
+    # Keep each edit on a tag token so nested spans can be converted without
+    # rewriting their bodies. Pandoc attributes use double quotes and
+    # character references to preserve HTML quoting and literal backslashes.
+    edits = []
+    attribute = re.compile(
+        r"""\s+([A-Za-z_][\w:.-]*)(?:\s*=\s*"""
+        r"""(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"""
+    )
+    brackets = re.compile(r"\\[^\r\n]|[\[\]]")
+    protected = sorted(
+        syntax.inline_wrap_spans(content) + syntax.comments
+        + syntax.image_targets
+    )
+    for opening, closing in _html_tag_pairs(syntax.html_tags)[0]:
+        if (
+            opening["name"].lower() != "span"
+            or content[opening.start() - 1:opening.start()] == "!"
+            or PARAGRAPH_SPLIT.search(content, opening.end(), closing.start())
+        ):
+            continue
+        depth = 0
+        for match in _prose_matches(
+            brackets, content, protected,
+            start=opening.end(), stop=closing.start(),
+        ):
+            depth += (match[0] == "[") - (match[0] == "]")
+            if depth < 0:
+                break
+        if depth:
+            continue
+        position = opening.start("attributes")
+        attrs = {}
+        while position < opening.end("attributes"):
+            match = attribute.match(
+                content, position, opening.end("attributes"),
+            )
+            if not match or match[1].lower() in attrs:
+                break
+            value = next((part for part in match.groups()[1:]
+                          if part is not None), "")
+            attrs[match[1].lower()] = (
+                value.replace("\\", "&#92;").replace('"', "&quot;")
+                .replace("\r\n", "\n").replace("\r", "\n")
+                .replace("\n", "&#10;").replace("\t", "&#9;")
+            )
+            position = match.end()
+        if position == opening.end("attributes"):
+            edits.append((*opening.span(), "["))
+            edits.append((
+                *closing.span(),
+                "]{" + " ".join(f'{key}="{value}"'
+                                for key, value in attrs.items()) + "}",
+            ))
+    if edits:
+        chunks = []
+        position = 0
+        for start, stop, replacement in sorted(edits):
+            chunks.extend((content[position:start], replacement))
+            position = stop
+        updated = "".join(chunks) + content[position:]
+        before = content.splitlines(keepends=True)
+        after = updated.splitlines(keepends=True)
+        for operation, a, b, c, d in minimal_opcodes(before, after):
+            if operation != "equal":
+                fixes.append({
+                    "line": c + 1,
+                    "reason": "I converted HTML spans to Pandoc Markdown.",
+                    "before": "".join(before[a:b]).rstrip("\r\n"),
+                    "after": "".join(after[c:d]).rstrip("\r\n"),
+                })
+        content = updated
+        syntax = markdown_syntax(content)
+    # }}}
 
     # Keep the file timestamp stable when the final plan changes nothing.
     if content != original:

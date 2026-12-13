@@ -109,7 +109,7 @@ def match_text(
                         after = replace(
                             after, kind="quote", continuation=after.prefix,
                         )
-                    restored = after.restore(matched, strict=False)
+                    restored = after.restore(matched)
                     # Preserve the target's exact spelling of markers on
                     # lines whose stripped content stayed the same.
                     original_rows = after.text.splitlines(keepends=True)
@@ -177,7 +177,7 @@ def match_text(
                     + MarkdownBlock(
                         current[start:stop], "yaml",
                         " " * indent, " " * indent,
-                    ).restore(matched, strict=False)
+                    ).restore(matched)
                     + current[stop:]
                 )
         # }}}

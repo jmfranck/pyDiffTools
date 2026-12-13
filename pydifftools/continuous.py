@@ -439,17 +439,26 @@ def show_markdown_fix_dialog(report, *, stop_event=None):
             render_fix_page(record["fixes"], record["reason"], page)
             button.setText("Next" if index + 1 < len(records) else "Done")
         else:
-            heading.setText("This source span is not closed." + page)
+            heading.setText((
+                "Check this HTML tag." if record["kind"] == "tag"
+                else "This source span is not closed."
+            ) + page)
             delimiter = record["delimiter"]
             if record["kind"] == "math":
                 details.setText(
                     f"This math has no closing {delimiter}. Add {delimiter} "
                     "where the expression ends, then choose “I've fixed it”."
                 )
-            else:
+            elif record["kind"] == "comment":
                 details.setText(
                     "This HTML comment has no closing -->. Add --> where "
                     "the comment ends, then choose “I've fixed it”."
+                )
+            else:
+                details.setText(
+                    "<span>" + escape(record["message"])
+                    + ". Update the source, then choose “I've fixed it”."
+                    "</span>"
                 )
             # {{{ Join the split source line around the clickable opener.
             before, after = [
@@ -548,8 +557,11 @@ def run_pandoc(
             if report["warnings"]:
                 if not user_says_fixed:
                     raise RuntimeError(
-                        "The Markdown source still has an unclosed math "
-                        "expression or HTML comment."
+                        "The Markdown source still has delimiter problems.\n"
+                        + "\n".join(
+                            f"{warning['line']}: {warning['message']}"
+                            for warning in report["warnings"]
+                        )
                     )
                 continue
         break

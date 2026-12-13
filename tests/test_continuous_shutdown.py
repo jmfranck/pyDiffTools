@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
+from lxml.html import fromstring
 from selenium import webdriver
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.action_chains import ActionChains
@@ -290,6 +291,11 @@ def test_cpb_cli_builds_opens_and_reloads_a_real_pandoc_preview(
         "![The field changes along the cavity axis.]"
         '(<diagram> "Literal <tag>")'
         "{#fig:field}\n\n" + "xyz " * 19 + "end.\n"
+        '\n1. Select <span style="color:red">'
+        "`Process -> Binary -> Convert to\n"
+        "   Mask`</span>.\n\n"
+        "1. Select <span\n"
+        'style="color:red">`Analyze -> Measure`</span>.\n'
     )
     source.write_text(reference)
     subprocess.run(["git", "init", "-q"], check=True)
@@ -347,6 +353,12 @@ def test_cpb_cli_builds_opens_and_reloads_a_real_pandoc_preview(
     first, second = previews
     assert 'id="fig:field"' in first
     assert 'id="pydifft-source-jump-config"' in first
+    for preview in previews:
+        assert fromstring(preview).xpath(
+            "//span[@style='color:red']/code/text()"
+        ) == [
+            "Process -> Binary -> Convert to Mask", "Analyze -> Measure",
+        ]
     assert "The saved edit reached the preview." in second
     assert len(reports) == 1 and not reports[0]["warnings"]
     assert browser.quit_calls == 1

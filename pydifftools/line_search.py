@@ -1,6 +1,8 @@
 """Build source positions without adding text or elements to preview bodies."""
 
 from difflib import SequenceMatcher
+from bisect import bisect_right
+from itertools import accumulate
 import json
 import re
 import uuid
@@ -8,7 +10,7 @@ from pathlib import Path
 
 from lxml import html
 
-from .wrap_sentences import exclude_markdown_tables
+from .wrap_sentences import exclude_markdown_tables, markdown_syntax
 
 
 BLOCKS = "//p | //li[not(p)] | //dt | //dd[not(p)] | //td | //th"
@@ -44,6 +46,9 @@ def mark_source_lines(staged, source):
     # recognizing the table: skip tables exactly as wmatch does.
     markable = [True] * len(lines)
     exclude_markdown_tables(lines, markable)
+    syntax = markdown_syntax(staged)
+    protected = sorted(syntax.comments + syntax.inline_wrap_spans(staged))
+    offsets = [0, *accumulate(map(len, lines))]
     fence = None
     yaml = bool(lines and lines[0].strip() == "---")
     for index, line in enumerate(lines):
@@ -78,6 +83,10 @@ def mark_source_lines(staged, source):
             continue
         prefix = re.match(r"^\s*(?:(?:[-+*]|\d+[.)]|>)\s+)*", line)
         for word in WORDS.finditer(line, prefix.end()):
+            position = offsets[index] + word.start()
+            span = bisect_right(protected, (position, len(staged))) - 1
+            if span >= 0 and position < protected[span][1]:
+                continue
             if word[0].isalpha() and not re.search(
                 r"\\$", line[:word.start()]
             ):
