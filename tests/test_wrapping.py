@@ -104,6 +104,11 @@ TABLES = [
     "| Name | Value |\n| :--- | ---: |\n| alpha | a very long value |\n",
     "Name | Value\n:--- | ---:\nalpha | a very long value\n",
     (
+        "| **Mutant | Best Experimental Result | IDT projection |"
+        " NEB projection | Benchling projection** |\n"
+        "|:--|:--|-:-|-:-|-:-|\n"
+    ),
+    (
         "+-------+-----------------------+\n"
         "| Name  | Value                 |\n"
         "+=======+=======================+\n"

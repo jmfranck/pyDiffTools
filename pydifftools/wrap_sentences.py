@@ -413,9 +413,10 @@ def exclude_markdown_tables(lines, wrappable):
     """Clear wrappable for every pandoc table row and its caption."""
     columns = re.compile(r"^[ \t]*-+(?:[ \t]+-+)+[ \t]*$")
     rule = re.compile(r"^[ \t]*-+[ \t]*$")
+    # Preserve table drafts even when a center-alignment marker is -:-.
+    cell = r"[ \t]*(?::?-+:?|-+:-+)[ \t]*"
     pipe = re.compile(
-        r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*"
-        r"(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$"
+        rf"^[ \t]*\|?{cell}(?:\|{cell})*\|?[ \t]*$"
     )
     grid = re.compile(r"^[ \t]*\+(?:[-=:]+\+)+[ \t]*$")
     idx = 0
@@ -616,10 +617,23 @@ def classify_lines(
                 if re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*\n?", lines[idx + 1]):
                     wrappable[idx : idx + 2] = [False, False]
         # }}}
-        # {{{ Keep raw HTML blocks and existing multiline inline syntax.
-        # A standalone raw block uses its own boundary. Tag validation
-        # happens on the whole document after reflow.
+        # {{{ Keep standalone tags, raw HTML blocks and multiline syntax.
+        # A tag alone in its Markdown container is a source boundary for
+        # both reference alignment and prose wrapping. Use parsed tags so
+        # that angle brackets in literal text do not create boundaries.
         offsets = [0, *itertools.accumulate(map(len, lines))]
+        for tag in syntax.html_tags:
+            start, stop = tag.span()
+            row = bisect_right(offsets, start) - 1
+            if (
+                stop <= offsets[row + 1]
+                and not text[stop:offsets[row + 1]].strip()
+                and re.fullmatch(
+                    r"[ \t]*(?:>[ \t]*)*(?:(?:[-+*:]|\d+[.)])[ \t]+)?",
+                    text[offsets[row]:start],
+                )
+            ):
+                wrappable[row] = False
         for start, _ in syntax.div_fences:
             wrappable[bisect_right(offsets, start) - 1] = False
         protected = syntax.html_blocks + (

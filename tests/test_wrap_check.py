@@ -1031,6 +1031,31 @@ def test_cpb_sentence_break_keeps_inline_html_comment_in_place(tmp_path):
     )
 
 
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("prefix", ["", "> "])
+def test_cpb_preserves_standalone_xml_tags(tmp_path, moved, prefix):
+    lines = (
+        "Words before the comment",
+        '<JFcom title=">">',
+        "Check this wording",
+        "</JFcom>",
+        "<custom:marker/>",
+        "then the sentence continues.",
+    )
+    source = "".join(prefix + line + "\n" for line in lines)
+    baseline = (
+        prefix + " ".join(lines) + "\n"
+        if moved else f"{prefix}{lines[0]}\n{prefix}{lines[-1]}\n"
+    )
+    path = committed_source(tmp_path, baseline)
+    path.write_text(source)
+
+    report = autofix_markdown_file(path, wrapnumber=150, git_index=True)
+
+    assert path.read_text() == source
+    assert not any(report.values())
+
+
 @pytest.mark.parametrize(
     "heading, marker, continuation",
     [
