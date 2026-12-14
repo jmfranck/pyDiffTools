@@ -21,6 +21,7 @@ from urllib3.exceptions import HTTPError
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserver
+from .acronyms import expand_acronyms, load_acronyms
 from .command_registry import register_command
 from .pandoc_filters import global_filters, trace_markdown_inputs
 from .wrapping_options import (
@@ -873,6 +874,7 @@ def run_pandoc(
                 ]
     # }}}
     filters_before_crossref = global_filters(metadata, filename)
+    acronyms = load_acronyms(metadata, source_dir)
     localfiles = {}
     for k in ["csl", "bib"]:
         if k == "bib" and bibliography_declared:
@@ -1087,6 +1089,8 @@ def run_pandoc(
             text = text.replace("</head>", style_block + "</head>", 1)
         else:
             text = style_block + text
+    if acronyms:
+        text = expand_acronyms(text, acronyms, nonce)
     extract_source_lines(html_file, nonce, filename, marked_html=text)
     return source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns
 

@@ -130,6 +130,13 @@ included are (listed in order of fun/utility):
   Word exports use the same list. The previous key,
   ``filters-before-crossref``, remains supported.
 
+  Set ``acronyms-file: acronyms.yaml`` in the Markdown YAML header to expand
+  acronyms on first use in the preview. The path is relative to the
+  manuscript. The glossary contains an ``acronyms`` mapping with one
+  ``short`` and ``long`` value per entry. For example, the first occurrence
+  displays as ``RM (Reverse Micelle)`` or ``RMs (Reverse Micelles)``. Later
+  occurrences display as written.
+
   Declare a single local ``.bib`` file with ``bibliography: references.bib``
   in the Markdown YAML header; relative paths are resolved beside the
   Markdown file. Without that declaration, ``cpb`` uses a single adjacent

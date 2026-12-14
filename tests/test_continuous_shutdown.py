@@ -11,7 +11,6 @@ import pytest
 from lxml.html import fromstring
 from selenium import webdriver
 from selenium.common.exceptions import WebDriverException
-from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 from watchdog.observers.polling import PollingObserver
@@ -421,8 +420,13 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path, cached):
     )
     monkeypatch.setattr(continuous, "zotero_notice", lambda: None)
     source = tmp_path / "content.md"
+    (tmp_path / "acronyms.yaml").write_text(
+        "acronyms: {rm: {short: RM, long: Reverse Micelle}}\n"
+    )
     source.write_text(
-        "# Preview smoke test\n\nMapped preview prose.\n\nFormula $x$.\n\n"
+        "---\nacronyms-file: acronyms.yaml\n---\n\n"
+        "# Preview smoke test\n\nMapped RM prose on the first line\n"
+        "with more preview prose on the second line.\n\nFormula $x$.\n\n"
         '![Caption.](<diagram> "Literal <tag>")'
         "{#fig:smoke}\n"
     )
@@ -479,14 +483,26 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path, cached):
             ) == ([mathjax.as_uri()] if cached else [])
             if not cached:
                 assert preview.find_elements(By.TAG_NAME, "math")
-            paragraph = preview.find_element(
-                By.XPATH, "//p[text()='Mapped preview prose.']"
-            )
-            ActionChains(preview).context_click(paragraph).perform()
-            preview.find_element(
-                By.XPATH, "//button[text()='Jump to source']"
-            ).click()
-            assert jumped.wait(3)
+            for word in ("Reverse", "second"):
+                jumped.clear()
+                assert preview.execute_script("""
+                    const start = 'Mapped RM (Reverse Micelle)';
+                    const p = [...document.querySelectorAll('p')].find(
+                        p => p.textContent.startsWith(start));
+                    const i = p.firstChild.data.indexOf(arguments[0]);
+                    const range = document.createRange();
+                    range.setStart(p.firstChild, i + 1);
+                    range.setEnd(p.firstChild, i + 2);
+                    const rect = range.getBoundingClientRect();
+                    return !p.dispatchEvent(new MouseEvent('contextmenu', {
+                        bubbles: true, cancelable: true, clientX: rect.left,
+                        clientY: rect.top + rect.height / 2,
+                    }));
+                """, word)
+                preview.find_element(
+                    By.XPATH, "//button[text()='Jump to source']"
+                ).click()
+                assert jumped.wait(3)
             visited.append(url)
             preview.close()
 
@@ -499,7 +515,7 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path, cached):
     finally:
         release.set()
     assert visited == [source.with_suffix(".html").as_uri()]
-    assert jumps == [(source, 3)]
+    assert jumps == [(source, 7), (source, 8)]
 
 
 def test_cpb_does_not_rebuild_or_reopen_after_browser_closes(
