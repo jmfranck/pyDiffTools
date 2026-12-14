@@ -309,6 +309,43 @@ def test_markers_survive_crossref_and_multiline_math(tmp_path):
     ]
 
 
+def test_line_map_in_and_around_fenced_divs(tmp_path):
+    if not shutil.which("pandoc"):
+        pytest.skip("pandoc is unavailable")
+    source = tmp_path / "divs.md"
+    original = (
+        "Before the div.\n\n"
+        ":::: outer\n"
+        "Outer prose.\n\n"
+        ':::{.inner title="Metadata"}\n'
+        "Inner prose.\n\n"
+        "~~~text\n::: literal\nCode stays intact.\n~~~\n\n"
+        ":::\n"
+        "Back in the outer div.\n"
+        "::::\n"
+        "After the div.\n"
+    )
+    source.write_text(original)
+    marked, nonce = mark_source_lines(original, source)
+    assert [
+        row for row, line in enumerate(marked.splitlines(), 1) if nonce in line
+    ] == [1, 4, 7, 15, 17]
+    output = tmp_path / "divs.html"
+    command = ["pandoc", "-s", "--wrap=none", "-f", "markdown", "-t", "html"]
+    extract_source_lines(
+        output, nonce, source, marked_html=subprocess.check_output(
+            command, input=marked, text=True,
+        ),
+    )
+    root = html.document_fromstring(output.read_text())
+    script = root.get_element_by_id("pydifft-line-map")
+    assert [line for _, _, points in json.loads(script.text)
+            for _, line in points] == [1, 4, 7, 15, 17]
+    assert output.read_text().replace(
+        html.tostring(script, encoding="unicode"), "",
+    ) == subprocess.check_output(command, input=original, text=True)
+
+
 def test_table_rows_are_not_marked(tmp_path):
     # A marker inside a table cell misaligns its columns, so pandoc stops
     # recognizing the table. Every pandoc table style stays unmarked.

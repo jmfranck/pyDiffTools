@@ -19,8 +19,13 @@ HTML_TAG = re.compile(
     r"""(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)"""
     r"""\s*(?P<self_closing>/)?>"""
 )
-PANDOC_SPAN_ATTRIBUTES = re.compile(
+PANDOC_ATTRIBUTES = (
     r"""\{(?:[^{}"'\\]|\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\}"""
+)
+PANDOC_SPAN_ATTRIBUTES = re.compile(PANDOC_ATTRIBUTES)
+PANDOC_DIV_FENCE = re.compile(
+    r"(?: {0,3}>[ \t]?)* {0,3}:{3,}[ \t]*"
+    rf"(?:{PANDOC_ATTRIBUTES}|\S+)?[ \t]*:*[ \t]*"
 )
 HTML_RAW_BLOCK = frozenset(("div", "pre", "script", "style", "textarea"))
 HTML_VOID = frozenset(
@@ -615,6 +620,8 @@ def classify_lines(
         # A standalone raw block uses its own boundary. Tag validation
         # happens on the whole document after reflow.
         offsets = [0, *itertools.accumulate(map(len, lines))]
+        for start, _ in syntax.div_fences:
+            wrappable[bisect_right(offsets, start) - 1] = False
         protected = syntax.html_blocks + (
             syntax.inline_wrap_spans(text) if protect_multiline else []
         )
@@ -1321,6 +1328,7 @@ class MarkdownSyntax:
     inline_code: list = field(default_factory=list)
     html_tags: list = field(default_factory=list)
     html_blocks: list = field(default_factory=list)
+    div_fences: list = field(default_factory=list)
     inline_attributes: list = field(default_factory=list)
     unfinished_comment: int | None = None
     unfinished_math: tuple | None = None
@@ -1384,6 +1392,17 @@ def markdown_syntax(content, initially_open=False):
                 fence_start = offset
                 offset += len(line)
                 continue
+            # {{{ Preserve Pandoc div boundaries and scan their bodies.
+            # A bare closer can be in a separate wrapping span from its
+            # opener (e.g. after a list), so record delimiters independently.
+            if offset >= raw_html_end and PANDOC_DIV_FENCE.fullmatch(
+                line.rstrip("\r\n")
+            ):
+                syntax.div_fences.append((offset, offset + len(line)))
+                offset += len(line)
+                previous_blank = True
+                continue
+            # }}}
         for token in tokens.finditer(line):
             value = token[0]
             position = offset + token.start()
@@ -1639,7 +1658,9 @@ def markdown_wrap_edits(
                 itertools.pairwise(parts), 2,
             ):
                 separator = (ending or "\n") + prefix
-                if working_breaks and not prefix.strip():
+                if working_breaks and prefix == re.match(
+                    r"[ \t]*", original
+                )[0]:
                     original_breaks = working_breaks.get((
                         left.split()[-1], right.split()[0],
                     ), ())
@@ -1797,15 +1818,16 @@ def _html_tag_pairs(tags):
 
 def _continuation_prefix(line):
     container = re.match(
-        r"^((?:[ \t]*>[ \t]?)*)(?:(:|[-+*]|[0-9]+[.)])([ \t]+))?",
+        r"^((?:[ \t]*>[ \t]?)*)([ \t]*)(?:(:|[-+*]|[0-9]+[.)])[ \t]+)?",
         line,
     )
-    quote, marker, space = container.groups()
+    quote, indent, marker = container.groups()
     if marker:
         return quote + " " * max(
-            4 if marker == ":" else 1, len((marker + space).expandtabs(4)),
+            4 if marker == ":" else 1,
+            len(container[0].expandtabs(4)) - len(quote.expandtabs(4)),
         )
-    return quote or re.match(r"^[ \t]*", line)[0]
+    return quote + indent
 
 
 # Kept public so the automatic source edits can be unit-tested directly.

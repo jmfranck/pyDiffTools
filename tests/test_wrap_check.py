@@ -1031,6 +1031,47 @@ def test_cpb_sentence_break_keeps_inline_html_comment_in_place(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "heading, marker, continuation",
+    [
+        ("", "  - ", "    "),
+        ("", "  1. ", "     "),
+        ("", "  1.\t", "        "),
+        ("- Parent item.\n", "    12. ", "        "),
+        ("", ">   - ", ">     "),
+    ],
+)
+@pytest.mark.parametrize(
+    "width, desired, first, second",
+    [
+        (34, 34, "Several ordinary words", "keep flowing in this item."),
+        (100, 100, "First sentence ends here.", "A second sentence begins."),
+        (70, 28, "Several ordinary words", "keep flowing in this item."),
+    ],
+)
+def test_cpb_aligns_list_continuation_with_item_text(
+    tmp_path, heading, marker, continuation, width, desired, first, second,
+):
+    path = committed_source(tmp_path, "Previous draft.\n")
+    source = heading + marker + first + " " + second + "\n"
+    path.write_text(source)
+    options = dict(
+        wrapnumber=width, desired_width=desired,
+        punctuation_slop=0, git_index=True,
+    )
+    autofix_markdown_file(path, **options)
+    result = path.read_text()
+    item = result[len(heading):].splitlines()
+    assert item[0].startswith(marker)
+    assert len(item) > 1
+    assert all(line.startswith(continuation) for line in item[1:])
+    body = [line[len(continuation):] for line in item[1:]]
+    assert all(line and not line[0].isspace() for line in body)
+    assert " ".join([item[0][len(marker):], *body]) == first + " " + second
+    autofix_markdown_file(path, **options)
+    assert path.read_text() == result
+
+
 def test_cpb_recovers_working_copy_breaks_during_lint(tmp_path):
     first = "These original words would be longer than the maximum"
     second = "when a single line would hold the entire sentence."

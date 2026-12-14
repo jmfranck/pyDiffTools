@@ -503,6 +503,12 @@ def test_colon_captions_and_literal_markers_remain_protected():
         "- first list item with several ordinary words\n"
         "  - nested list item with several ordinary words\n"
         "- second list item with several ordinary words",
+        ":::: outer\nfirst paragraph with several ordinary words\n\n"
+        ":::{.inner}\ninner paragraph with several ordinary words\n\n"
+        "- a list item with several ordinary words\n\n"
+        "~~~\n::: fake with several literal words\n~~~\n\n"
+        ":::\nouter paragraph with several ordinary words\n"
+        "::::\nlast paragraph with several ordinary words\n",
     ],
 )
 def test_container_wrapping_preserves_pandoc_structure(source):

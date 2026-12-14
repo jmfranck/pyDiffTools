@@ -47,7 +47,9 @@ def mark_source_lines(staged, source):
     markable = [True] * len(lines)
     exclude_markdown_tables(lines, markable)
     syntax = markdown_syntax(staged)
-    protected = sorted(syntax.comments + syntax.inline_wrap_spans(staged))
+    protected = sorted(
+        syntax.comments + syntax.div_fences + syntax.inline_wrap_spans(staged)
+    )
     offsets = [0, *accumulate(map(len, lines))]
     fence = None
     yaml = bool(lines and lines[0].strip() == "---")
@@ -65,7 +67,7 @@ def mark_source_lines(staged, source):
             if not re.search(r"(?<!\\)\$\$", stripped[2:]):
                 fence = "$"
             continue
-        delimiter = re.match(r"^\s*(`{3,}|~{3,}|:{3,})", line)
+        delimiter = re.match(r"^\s*(`{3,}|~{3,})", line)
         if delimiter:
             kind = delimiter[1][0]
             if fence == kind:
