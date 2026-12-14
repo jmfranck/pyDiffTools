@@ -110,7 +110,6 @@ def align_line_breaks(
         check_prose,
         apply_markdown_issue_fix,
         structural_rows,
-        _html_tag_pairs,
         _mask_html_comments,
         _mask_spans,
     )
@@ -329,27 +328,6 @@ def align_line_breaks(
         for item in minimal_opcodes(reference_lines, lines)
         if item[0] != "equal" and item[3] != item[4]
     ]
-    # {{{ Reviewer prose can share words with the manuscript without
-    # sharing its line breaks or indentation. These tags are rendered
-    # separately from the body, even though Pandoc parses the text in them.
-    reviewer_spans = []
-    for source in (reference, current):
-        tags = [
-            tag for tag in parse_source(source).html_tags
-            if re.fullmatch(
-                r"(?:[a-z]{2}com|comment)(?:-left|-right)?",
-                tag["name"], flags=re.IGNORECASE,
-            )
-        ]
-        spans = []
-        for begin, end in sorted(
-            (opening.end(), closing.start())
-            for opening, closing in _html_tag_pairs(tags)[0]
-        ):
-            if not spans or begin >= spans[-1][1]:
-                spans.append((begin, end))
-        reviewer_spans.append(spans)
-    # }}}
     # {{{ batch word diffs, prefixing each word to keep its hunk isolated
     pairs = []
     old_words, new_words, old_locations, new_locations = [], [], [], []
@@ -367,20 +345,16 @@ def align_line_breaks(
             )), starts[j1],
         )
         pairs.append((old, new))
-        for items, words, locations, base, layout, reviewers in (
+        for items, words, locations, base, layout in (
             (old, old_words, old_locations, reference_starts[i1],
-             reference_layout, reviewer_spans[0]),
-            (new, new_words, new_locations, starts[j1],
-             current_layout, reviewer_spans[1]),
+             reference_layout),
+            (new, new_words, new_locations, starts[j1], current_layout),
         ):
             source, tokens, _, _ = items
             for _, a, b in tokens:
                 hidden = region_at(layout[0], base + a) is not None
                 math = region_at(layout[1], base + a) is not None
-                reviewer = region_at(reviewers, base + a) is not None
-                words.append(
-                    f"{hunk}:{hidden}:{math}:{reviewer}:{source[a:b]}"
-                )
+                words.append(f"{hunk}:{hidden}:{math}:{source[a:b]}")
             locations.extend((hunk, number) for number in range(len(tokens)))
     matches = [{} for _ in hunks]
     for operation, a, b, c, d in minimal_opcodes(old_words, new_words):
