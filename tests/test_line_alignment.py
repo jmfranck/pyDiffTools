@@ -308,6 +308,24 @@ def test_leading_indentation_edits_do_not_overlap_whitespace_restoration():
     assert result["aligned"] == reference
 
 
+@pytest.mark.parametrize("tag", ["JFcom", "RScom-right", "comment"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reviewer_whitespace_does_not_transfer_to_manuscript(tag, reverse):
+    reference = (
+        f"Opening.\n<{tag}>\n  when the SP\n  rotation differs.\n"
+        f"</{tag}>\nEnding.\n"
+    )
+    current = "Opening.\nThe SP rotation differs.\nEnding.\n"
+    if reverse:
+        reference, current = current, reference
+    assert all(
+        result["aligned"] == result["before"]
+        for result in align_line_breaks(
+            reference, current, width=79, alignment_only=True,
+        )
+    )
+
+
 @pytest.mark.parametrize("reference,current", [
     ("Code words.\n", "    Code words.\n"),
     ("    Code words.\n", " Code words.\n"),
