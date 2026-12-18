@@ -507,8 +507,9 @@ def gd(arguments, terminal=False, show_moves=False):
 
 @register_command(
     "browse Git history across all branches",
-    "Browse the last 40 commits across all branches.\n"
-    "Use the down arrow to load the next 40 commits in date order.\n"
+    "Browse commits around HEAD across all branches.\n"
+    "Use the up and down arrows to load up to 40 newer or older\n"
+    "commits at a time in date order.\n"
     "Click a commit to compare it with the working directory;\n"
     "right-click to copy its hash or choose a comparison endpoint.\n\n"
     "Run pydifft --add_to_git tree to install the git tree alias.",
@@ -518,12 +519,10 @@ def tree(show_moves=False):
     """Open the history browser."""
     try:
         from PySide6.QtWidgets import QApplication
-        from .git_gd_history import HistoryWindow, load_history
+        from .git_gd_history import HistoryWindow
 
         app = QApplication.instance() or QApplication(sys.argv)
-        window = HistoryWindow(
-            repo_name(), load_history(), show_moves=show_moves,
-        )
+        window = HistoryWindow(repo_name(), show_moves=show_moves)
         window.show()
         return_code = app.exec()
     except subprocess.CalledProcessError as exc:

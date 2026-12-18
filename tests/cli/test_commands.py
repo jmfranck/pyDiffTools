@@ -886,8 +886,8 @@ def test_tree_help_describes_history_pagination(capsys):
 
     main(["--help", "tree"])
     output = capsys.readouterr().out
-    assert "last 40 commits across all branches" in output
-    assert "down arrow to load the next 40 commits in date order" in output
+    assert "commits around HEAD across all branches" in output
+    assert "up and down arrows to load up to 40 newer or older" in output
     main(["--help", "gd"])
     output = capsys.readouterr().out
     assert "review unstaged changes, like git diff" in output

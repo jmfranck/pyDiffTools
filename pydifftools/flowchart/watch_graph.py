@@ -31,6 +31,7 @@ from pydifftools.browser_lifecycle import (
     start_browser,
 )
 from pydifftools.source_jump import SourceJumpServer
+from pydifftools.git_ancestry import default_diff_base
 from .comparison import PlanComparison
 from .graph import EmptyGraphYamlError, endpoint_projects, write_dot_from_yaml
 
@@ -990,7 +991,10 @@ class FlowchartPreviewServer:
         "d": "Render nodes by date without showing connections",
         "t": "Task name to focus on (show the task and its ancestors)",
         "p": "Render the full plan with completed tasks filtered out",
-        "diff_base": "Compare the live plan against a Git revision",
+        "diff_base": (
+            "Compare the live plan against a Git revision. On a topic branch, "
+            "defaults to the commit before its latest merge."
+        ),
     },
     filename_extensions={"yaml": (".yaml", ".yml")},
 )
@@ -999,6 +1003,8 @@ def wgrph(yaml, wrap_width=55, d=False, t=None, p=False, diff_base=None):
     if not yaml_file.exists():
         raise FileNotFoundError(f"YAML file not found: {yaml_file}")
 
+    if diff_base is None:
+        diff_base = default_diff_base(yaml_file.resolve().parent)
     comparison = (
         PlanComparison(yaml_file, diff_base) if diff_base is not None else None
     )

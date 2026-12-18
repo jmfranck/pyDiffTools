@@ -26,12 +26,14 @@ included are (listed in order of fun/utility):
   It checks that the command renders a file with Pandoc and loads the result
   in Chrome. This check runs only when explicitly enabled.
 
-  Source diff linting minimizes line-break changes against the Git index
-  (staging area) by default, matching plain ``git diff``. Use
+  Source diff linting on a topic branch uses the commit immediately before
+  the branch's latest first-parent merge. Otherwise it uses the Git index
+  (staging area), matching plain ``git diff``. Use
   ``pydifft cpb filename.md --diff-base @`` to compare against HEAD, or
   ``--diff-base jf_last`` to compare against a tag, branch, or commit hash.
-  The selected baseline is read again on each build. An unreadable explicit
-  baseline stops the build; an unavailable index baseline, such as for an
+  Each build reads the selected baseline again. A file introduced after an
+  automatic merge baseline is treated as new. An unreadable explicit
+  baseline stops the build. An unavailable index baseline, such as for an
   untracked file, falls back to ordinary source linting.
   All diff-minimizing line-break fixes are applied automatically before
   their notice appears. Each page shows as many changed hunks as fit in the
@@ -170,8 +172,9 @@ included are (listed in order of fun/utility):
   refreshed as you edit the file.  This wraps the former
   ``flowchart/watch_graph.py`` script so all of its functionality is now
   available through the main ``pydifft`` entry point.
-  Add ``--diff-base HEAD`` (or a branch, tag, commit, or quoted reflog
-  reference) to open a URL comparing against that Git snapshot.
+  On a topic branch, the preview opens against the commit immediately before
+  the branch's latest first-parent merge. Use ``--diff-base HEAD`` (or a
+  branch, tag, commit, or quoted reflog reference) to choose a Git snapshot.
   Additions are green, deletions are red and struck through, and
   unchanged content is muted. Renames share one box; date, status, and
   dependency changes are annotated. Navigation, filters, and reloads retain
@@ -209,10 +212,12 @@ included are (listed in order of fun/utility):
   without online driver discovery; if only ``geckodriver`` is installed,
   Firefox opens directly. With neither driver installed, Selenium handles
   discovery. Chrome startup failures are reported before trying Firefox.
-- ``pydifft tree`` (or ``git tree`` with the alias installed) opens the last
-  40 commits across all branches, in Git date order. Use the down arrow
-  below the history to add the next 40 commits. Colors follow
-  first-parent ancestry; merged branches join the receiving branch.
+- ``pydifft tree`` (or ``git tree`` with the alias installed) opens up to
+  40 commits around HEAD across all branches, ordered by committer date.
+  HEAD is bold red. The up and down buttons add up to 40 newer or older
+  commits, respectively. Lines to hidden parents and children fade toward
+  arrows at the edge of the graph. Colors follow first-parent ancestry;
+  merged branches join the receiving branch.
   Tags and branch tips have vector icon badges; hashes appear on hover.
   Click any part of a commit row
   to compare with the working directory, or right-click to copy its hash

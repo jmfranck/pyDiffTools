@@ -34,6 +34,7 @@ from .zotero import (
     zotero_notice,
 )
 from .comment_migration import prepare_comment_source
+from .git_ancestry import default_diff_base
 from .browser_lifecycle import (
     browser_driver_disconnected,
     browser_window_is_alive,
@@ -529,6 +530,7 @@ def run_pandoc(
     desired_width=DEFAULT_DESIRED_WIDTH,
     *,
     stop_event=None,
+    allow_missing_git_ref=False,
 ):
     # {{{ automatically fix Markdown source and request edits for
     # unfinished spans
@@ -542,6 +544,7 @@ def run_pandoc(
             filename, wrapnumber=wrapnumber, git_index=True, git_ref=diff,
             punctuation_slop=trailing_dependent_phrase,
             desired_width=desired_width,
+            allow_missing_git_ref=allow_missing_git_ref,
         )
         if stop_event is not None and stop_event.is_set():
             return
@@ -1230,7 +1233,8 @@ class Handler(FileSystemEventHandler):
         ),
         "diff": (
             "Diff-lint against this Git ref (branch, tag, or commit). "
-            "Defaults to the index, matching git diff; use @ for HEAD."
+            "On a topic branch, defaults to the commit before its latest "
+            "merge. Otherwise uses the index. Use @ for HEAD."
         ),
     },
     filename_extensions={"filename": ".md"},
@@ -1248,6 +1252,7 @@ def cpb(
 ):
     source_path = os.path.normpath(os.path.abspath(filename))
     source_dir = os.path.dirname(source_path)
+    implicit_diff = diff is None
     html_file = filename.rsplit(".", 1)[0] + ".html"
     comment_filter_session = {}
     search_queue = queue.Queue()
@@ -1291,6 +1296,8 @@ def cpb(
                 print("cpb: standard port has no directory registry; "
                       "mfs discovery is unavailable.")
 
+        if implicit_diff:
+            diff = default_diff_base(source_dir)
         # Build before opening the browser so a failed build cannot leave an
         # orphaned browser session. Track the source snapshot Pandoc actually
         # received so our own fixes do not trigger another build.
@@ -1308,6 +1315,7 @@ def cpb(
             wrapnumber=wrapnumber,
             trailing_dependent_phrase=trailing_dependent_phrase,
             diff=diff,
+            allow_missing_git_ref=implicit_diff,
             desired_width=desired_width,
             stop_event=stop_event,
         )
@@ -1456,6 +1464,7 @@ def cpb(
                                     trailing_dependent_phrase
                                 ),
                                 diff=diff,
+                                allow_missing_git_ref=implicit_diff,
                                 desired_width=desired_width,
                                 stop_event=stop_event,
                             )

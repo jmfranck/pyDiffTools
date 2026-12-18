@@ -2133,6 +2133,7 @@ def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
 def autofix_markdown_file(
     filename, wrapnumber=55, punctuation_slop=20, git_head=False,
     git_ref=None, git_index=False, desired_width=DEFAULT_DESIRED_WIDTH,
+    *, allow_missing_git_ref=False,
 ):
     """Apply safe source line breaks and report unfinished source spans.
 
@@ -2175,9 +2176,21 @@ def autofix_markdown_file(
             if shown.returncode == 0:
                 baseline = output.decode("utf-8")
             elif git_ref is not None:
-                raise RuntimeError(
-                    baseline_error + "\n" + stderr.decode("utf-8", "replace")
-                )
+                if allow_missing_git_ref:
+                    # A topic branch may have introduced this file. Confirm
+                    # it is absent before treating the baseline as empty.
+                    listing = subprocess.run(
+                        ["git", "-C", directory, "--literal-pathspecs",
+                         "ls-tree", "-z", revision, "--", basename],
+                        capture_output=True,
+                    )
+                    if listing.returncode == 0 and not listing.stdout:
+                        baseline = ""
+                if baseline is None:
+                    raise RuntimeError(
+                        baseline_error + "\n"
+                        + stderr.decode("utf-8", "replace")
+                    )
         except (OSError, UnicodeDecodeError) as exc:
             if git_ref is not None:
                 raise RuntimeError(baseline_error + f"\n{exc}") from exc

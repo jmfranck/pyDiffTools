@@ -263,7 +263,8 @@ def test_cpb_build_passes_options_to_source_lint(
         (
             "notes.md",
             {"wrapnumber": 72, "git_index": True, "git_ref": diff,
-             "punctuation_slop": 9, "desired_width": desired_width},
+             "punctuation_slop": 9, "desired_width": desired_width,
+             "allow_missing_git_ref": False},
         )
     ]
 
