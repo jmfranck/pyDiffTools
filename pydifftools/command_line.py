@@ -35,7 +35,7 @@ from .wrap_sentences import (  # registers wrchk command
 from .separate_comments import tex_sepcomments
 from .unseparate_comments import tex_unsepcomments
 from .comment_functions import matchingbrackets
-from .copy_files import copy_image_files
+from .arxiv_export import arxiv  # registers the arxiv command
 from .searchacro import replace_acros
 from .rearrange_tex import run as rearrange_tex_run
 from .git_reattach import reattach  # registers branch reattachment
@@ -860,33 +860,6 @@ def docx2tex(arguments):
     # }}}
     with open("%s_reconv.tex" % basename, "w", encoding="utf-8") as fp:
         fp.write(content)
-
-
-@register_command(
-    "make a gzip file suitable for arxiv (currently only test on linux)"
-)
-def arxiv(arguments):
-    ROOT_TEX = arguments[0].strip(".tex")
-    project_name = Path.cwd().name
-    TARGET_DIR = Path(f"../{project_name}_forarxiv/")
-    include_suppinfo = False
-    copy_image_files(ROOT_TEX, project_name, TARGET_DIR, include_suppinfo)
-    os.chdir(Path.cwd().parent)
-    output_filename = f"{project_name}_forarxiv.tgz"
-    # create tar process
-    tar = subprocess.Popen(
-        ["tar", "cf", "-", TARGET_DIR.name], stdout=subprocess.PIPE
-    )
-    # create gzip process, using tar's stdout as its stdin
-    gzip = subprocess.Popen(
-        ["gzip", "-9"], stdin=tar.stdout, stdout=subprocess.PIPE
-    )
-    # close tar's stdout so it doesn't hang around waiting for input
-    tar.stdout.close()
-    # write gzip's stdout to a file
-    with open(output_filename, "wb") as fp:
-        shutil.copyfileobj(gzip.stdout, fp)
-    gzip.stdout.close()
 
 
 @register_command(

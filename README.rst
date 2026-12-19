@@ -12,6 +12,17 @@ The scripts are accessed with the command ``pydifft``
 
 included are (listed in order of fun/utility):
 
+- ``pydifft arxiv main.tex`` builds the Markdown manuscript with its project
+  ``build_pdf.sh`` and packages the combined submission as
+  ``../<project>_forarxiv.tgz``. It recognizes headings such as
+  *Supporting Information*, *Supporting Info*, and *Supplementary Materials*.
+  The manuscript and supplement are separate TeX inputs in the archive.
+  ``--separate`` also produces the two PDFs in
+  ``../<project>_forarxiv-separate/`` using the master's existing flags and
+  cross-reference setup. The build runs in a temporary copy. Use ``--source``
+  to select a draft other than ``content.md``. Projects with an existing
+  ``build_arxiv.sh`` can use ``pydifft arxiv arxiv/main.tex``.
+
 - `pydifft cpb <filename.md>` ("continuous pandoc build")
   This continuously monitors
   `filename.md`, build the result,

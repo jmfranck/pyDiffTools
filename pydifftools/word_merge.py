@@ -70,7 +70,7 @@ def joined(pieces):
 
 
 # also used by: tests/test_word_merge.py, which checks the gvim panes.
-def conflict_views(text):
+def conflict_views(text, *, with_sides=False):
     """Return the draft (conflicts replaced by base) and its conflict spans.
 
     The spans are (start, stop) character offsets of each conflict's base
@@ -78,6 +78,7 @@ def conflict_views(text):
     """
     draft = []
     spans = []
+    sides = []
     length = 0
     state = None
     for line in text.splitlines(keepends=True):
@@ -85,6 +86,7 @@ def conflict_views(text):
             if line.startswith("<<<<<<<"):
                 state = "local"
                 spans.append([length, length])
+                sides.append(([], []))
             else:
                 draft.append(line)
                 length += len(line)
@@ -100,6 +102,8 @@ def conflict_views(text):
                     "and then recreate the markers in this file with\n"
                     "    git checkout --conflict=diff3 -- FILE"
                 )
+            else:
+                sides[-1][0].append(line)
         elif state == "base":
             if line.startswith("======="):
                 state = "remote"
@@ -109,11 +113,17 @@ def conflict_views(text):
                 length += len(line)
         elif line.startswith(">>>>>>>"):
             state = None
+        else:
+            sides[-1][1].append(line)
     if state is not None:
         raise ValueError("unterminated conflict block")
-    return "".join(draft), [tuple(span) for span in spans]
+    result = "".join(draft), [tuple(span) for span in spans]
+    if with_sides:
+        return (*result, [tuple(map("".join, pair)) for pair in sides])
+    return result
 
 
+# also used by: tests/test_word_merge.py to distinguish deletion from moves.
 def find_moves(old, new, seed=4, min_move=6):
     """Return disjoint old and new token spans of detected moves."""
     # {{{ runs of seed-word sequences that occur once in each text
@@ -251,7 +261,7 @@ def find_moves(old, new, seed=4, min_move=6):
 # also used by: tests/test_word_merge.py, which checks merges directly.
 def merge_texts(
     base, local, remote, merged=None, filetype="markdown", seed=4,
-    min_move=6, anchor=4,
+    min_move=6, anchor=4, *, with_draft=False,
 ):
     """Merge local and remote edits of base, word by word.
 
@@ -273,6 +283,7 @@ def merge_texts(
     target as ``[L m00→ text]`` (moves are numbered in hex), where text
     marks both sides' edits, e.g.
     ``[L-John][L+Bob]`` and ``[R-cheese][R+ham]``.
+    With ``with_draft``, return the editable draft and the proposal.
     """
     leads, tokens = zip(*(tokenize(t, filetype)
                           for t in (base, local, remote)))
@@ -524,15 +535,17 @@ def merge_texts(
                         ) / (high - low)
                 for side, other in ((1, 2), (2, 1)):
                     if kept.get(side, 0) >= 0.5 > kept.get(other, 0):
-                        core = dict(cores)[tags[other] + "+"]
+                        core = dict(cores).get(tags[other] + "+")
                         parts = [
                             (tags[other] + "-", joined(render(
                                 low, high,
                                 one_side(group["hunks"], side),
                                 True,
                             )), tokens[0][high - 1]),
-                            (tags[other] + "+", joined(core), core[-1]),
                         ]
+                        if core:
+                            parts.append((tags[other] + "+", joined(core),
+                                          core[-1]))
             # }}}
             result += versions[0][:prefix]
             text = ""
@@ -551,12 +564,101 @@ def merge_texts(
             # }}}
         return result + tokens[0][position:stop]
 
+    # {{{ Git's conflicts, as base token ranges
+    zones = []
+    draft = base
+    applied = {}
+    if merged is not None:
+        draft, conflicts, arms = conflict_views(merged, with_sides=True)
+        draft_lead, draft_tokens = tokenize(draft, filetype)
+        offsets = []
+        position = len(draft_lead)
+        for _, word, gap in draft_tokens:
+            offsets.append(position)
+            position += len(word) + len(gap)
+        offsets.append(position)
+        draft_keys = [t[0] for t in draft_tokens]
+        base_keys = [t[0] for t in tokens[0]]
+        side_keys = {side: [t[0] for t in tokens[side]] for side in (1, 2)}
+        mapped = {}
+        for operation, i1, i2, j1, j2 in minimal_opcodes(
+            base_keys, draft_keys
+        ):
+            if operation == "equal":
+                mapped.update(zip(range(j1, j2), range(i1, i2)))
+        for begin, end in conflicts:
+            first = bisect_right(offsets, begin - 1)
+            last = bisect_right(offsets, end - 1)
+            inside = [mapped[j] for j in range(first, last) if j in mapped]
+            if inside:
+                zones.append((min(inside), max(inside) + 1))
+            else:
+                before = [mapped[j] for j in range(first) if j in mapped]
+                zones.append((max(before, default=-1) + 1,) * 2)
+
+        def occurrences(haystack, words):
+            for start, key in enumerate(haystack):
+                if key == words[0] and (
+                    haystack[start:start + len(words)] == words
+                ):
+                    yield start
+
+        def draft_occurrences(words):
+            for start in occurrences(draft_keys, words):
+                stop = start + len(words)
+                end = offsets[stop - 1] + len(draft_tokens[stop - 1][1])
+                yield offsets[start], end, offsets[stop]
+    # }}}
     hunks = []
     moves = []
     pairs = {}
     for side in (1, 2):
         old, new = tokens[0], tokens[side]
         spans = find_moves(old, new, seed, min_move)
+        if merged is not None and conflicts:
+            # {{{ distinguish applied moves from similar new passages
+            # Confirm both locations in Git's draft rather than inferring
+            # the destination from the base-coordinate insertion hunk.
+            # The moving side's conflict arm tells us if the original is
+            # still there, even when a few of its words were edited.
+            side_keys = [t[0] for t in new]
+            arm_keys = [[t[0] for t in tokenize(pair[side - 1], filetype)[1]]
+                        for pair in arms]
+            rejected = set()
+            for a, b, c, d in spans:
+                original = base_keys[a:b]
+                restored = [
+                    (k, start, end, min(stop, hi))
+                    for start, end, stop in draft_occurrences(original)
+                    for k, (lo, hi) in enumerate(conflicts)
+                    if lo <= start < end <= hi
+                ]
+                if len(restored) != 1 or sum(
+                    not any(x < hi and y > lo for lo, hi in conflicts)
+                    for x, y, _ in draft_occurrences(side_keys[c:d])
+                ) != 1:
+                    continue
+                zone, start, end, stop = restored[0]
+                arm = arm_keys[zone]
+                if any(i < c or i + len(original) > d
+                       for i in occurrences(side_keys, original)) or sum(
+                    j - i for op, i, j, _, _ in minimal_opcodes(original, arm)
+                    if op == "equal"
+                ) >= max(seed, (len(original) + 1) // 2):
+                    rejected.add((a, b, c, d))
+                    continue
+                lo, hi = conflicts[zone]
+                # A move with an edited ending may stop before its last
+                # word. Clear that line fragment if the moving side removed
+                # the entire, otherwise empty, conflict arm.
+                tail = draft[end:hi]
+                if not arm and not draft[lo:start].strip() and (
+                    tail.split("\n", 1)[0].strip() == tail.strip()
+                ):
+                    stop = hi
+                applied[side, a] = zone, start, stop
+            spans = [span for span in spans if span not in rejected]
+            # }}}
         # {{{ diff what is left, with each moved span as a placeholder
         old_cut, places = [], []
         new_cut = []
@@ -594,32 +696,6 @@ def merge_texts(
                 merged_base[i] = token
     tokens[0] = merged_base
     # }}}
-    # {{{ Git's conflicts, as base token ranges
-    zones = []
-    if merged is not None:
-        draft, conflicts = conflict_views(merged)
-        draft_lead, draft_tokens = tokenize(draft, filetype)
-        offsets = []
-        position = len(draft_lead)
-        for _, word, gap in draft_tokens:
-            offsets.append(position)
-            position += len(word) + len(gap)
-        mapped = {}
-        for operation, i1, i2, j1, j2 in minimal_opcodes(
-            [t[0] for t in tokens[0]], [t[0] for t in draft_tokens]
-        ):
-            if operation == "equal":
-                mapped.update(zip(range(j1, j2), range(i1, i2)))
-        for begin, end in conflicts:
-            first = bisect_right(offsets, begin - 1)
-            last = bisect_right(offsets, end - 1)
-            inside = [mapped[j] for j in range(first, last) if j in mapped]
-            if inside:
-                zones.append((min(inside), max(inside) + 1))
-            else:
-                before = [mapped[j] for j in range(first) if j in mapped]
-                zones.append((max(before, default=-1) + 1,) * 2)
-    # }}}
     # {{{ show a move, with the mover's edits and the other side's
     #     in-place edits, when the other side edited it or it touches a
     #     conflict
@@ -643,6 +719,8 @@ def merge_texts(
             {k for k, (z0, z1) in enumerate(zones)
              if target["start"] <= z1 and target["stop"] >= z0},
         ]
+        if (move["side"], a) in applied:
+            ends = [{applied[move["side"], a][0]}, set()]
         # a move within one conflict is already shown by that conflict
         if not (inside or ends[0] | ends[1]) or (
             ends[0] and ends[0] == ends[1]
@@ -746,7 +824,7 @@ def merge_texts(
         )
     )
     if merged is None:
-        return proposal
+        return (draft, proposal) if with_draft else proposal
     # {{{ align the completed merge against the left-pane draft. Keep merge
     #     labels as boundary tokens so their words remain visible to Git's
     #     word matcher, then restore each label after whitespace alignment.
@@ -780,7 +858,15 @@ def merge_texts(
         output.append(text[position:])
         return "".join(output)
 
-    draft = conflict_views(merged)[0]
+    if applied:
+        chunks = []
+        position = 0
+        for start, stop in sorted((a, b) for _, a, b in applied.values()):
+            if start > position:
+                chunks.append(draft[position:start])
+            position = max(position, stop)
+        chunks.append(draft[position:])
+        draft = "".join(chunks)
     current = mask(proposal)
     aligned = []
     position = 0
@@ -793,7 +879,7 @@ def merge_texts(
     current = "".join(aligned)
     for placeholder, marker in placeholders.items():
         current = current.replace(placeholder, marker)
-    return current
+    return (draft, current) if with_draft else current
     # }}}
 
 
@@ -882,7 +968,8 @@ windo nnoremap <buffer> <silent> dS :call <SID>DeleteMergeMarker()<CR>
         "Word-wise merge of diff3-style git conflicts.\n\n"
         "For each FILE (default: every unmerged file), opens gvim -d with a\n"
         "draft on the left, where every conflict is replaced by its base\n"
-        "text, and on the right a word-level merge of git's base, local\n"
+        "text except for moves Git already applied outside conflicts, and\n"
+        "on the right a word-level merge of git's base, local\n"
         "and remote versions. Clashing edits are shown as\n"
         "[-base][L+local][R+remote]. Text that one side moved while the\n"
         "other edited it is shown as [L →m00] where it came from and\n"
@@ -939,10 +1026,10 @@ def wmerge(arguments):
             )
         # }}}
         try:
-            draft = conflict_views(text)[0]
-            proposal = merge_texts(
+            draft, proposal = merge_texts(
                 *stages, merged=text,
                 filetype="latex" if path.suffix == ".tex" else "markdown",
+                with_draft=True,
             )
         except ValueError as exc:
             raise SystemExit(

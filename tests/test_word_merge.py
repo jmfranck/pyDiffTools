@@ -10,7 +10,9 @@ import time
 import pytest
 
 from pydifftools import command_line
-from pydifftools.word_merge import conflict_views, merge_texts
+from pydifftools.word_merge import (
+    conflict_views, find_moves, merge_texts, tokenize,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "wmerge"
 
@@ -115,6 +117,19 @@ def test_light_edits_shown_inline_against_a_rewrite():
     )
 
 
+def test_light_edits_shown_inline_against_a_deletion():
+    base = ("Start here. alpha beta gamma delta epsilon zeta eta theta"
+            " iota kappa. End here.\n")
+    remote = "Start here. End here.\n"
+    assert not find_moves(tokenize(base)[1], tokenize(remote)[1])
+    assert merge_texts(
+        base, base.replace("delta", "DELTA"), remote,
+    ) == (
+        "Start here. [R-alpha beta gamma [L-delta][L+DELTA] epsilon zeta"
+        " eta theta iota kappa.] End here.\n"
+    )
+
+
 def test_unedited_move_is_silent():
     base = (
         "# Top\n\nIntro words stay here.\n\n"
@@ -199,6 +214,51 @@ def test_recorded_conflict():
         read("base.md"), read("local.md"), read("remote.md"),
         merged=read("merged.md"),
     ) == read("expected.md")
+
+
+@pytest.mark.parametrize("moving_side", ["L", "R"])
+@pytest.mark.parametrize("move", [True, False])
+def test_conflict_draft_keeps_move_or_genuine_repetition(
+    tmp_path, moving_side, move,
+):
+    paragraph = (
+        "The moved paragraph has enough unique words to identify this "
+        "particular passage securely.\n\n"
+    )
+    intro = "# Sources\n\nIntroductory words anchor this section.\n\n"
+    between = (
+        "Keep these different words between sections so the destination "
+        "remains outside the conflict.\n\n# Destination\n\n"
+    )
+    ending = "Unrelated words anchor the end of the entire manuscript.\n"
+    base = intro + paragraph + between + ending
+    variant = paragraph.replace("securely", "elsewhere")
+    edited = paragraph.replace("particular", "specific")
+    mover = intro + ("" if move else edited) + between + variant + ending
+    other = base.replace("particular", "same")
+    local, remote = (mover, other) if moving_side == "L" else (other, mover)
+    for name, text in (("local", local), ("base", base), ("remote", remote)):
+        (tmp_path / name).write_text(text)
+    result = subprocess.run(
+        ["git", "merge-file", "--diff3", "-p", "local", "base", "remote"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 1
+    assert conflict_views(result.stdout)[0] == (
+        intro + paragraph + between + variant + ending
+    )
+    draft, proposal = merge_texts(
+        base, local, remote, merged=result.stdout, with_draft=True,
+    )
+    assert draft == (
+        intro + ("" if move else paragraph) + between + variant + ending
+    )
+    if move:
+        assert f"[{moving_side} →m00]" in proposal
+        assert f"[{moving_side} m00→ The moved paragraph" in proposal
+    else:
+        assert "→m" not in proposal
+        assert variant in proposal
 
 
 def test_conflict_views():
