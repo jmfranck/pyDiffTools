@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -9,9 +10,9 @@ import time
 
 import pytest
 
-from pydifftools import command_line
+from pydifftools import command_line, word_merge
 from pydifftools.word_merge import (
-    conflict_views, find_moves, merge_texts, tokenize,
+    conflict_views, find_moves, joined, merge_texts, tokenize,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "wmerge"
@@ -130,6 +131,155 @@ def test_light_edits_shown_inline_against_a_deletion():
     )
 
 
+@pytest.mark.parametrize("remove_number", [False, True])
+@pytest.mark.parametrize("deleting_side", ["L", "R"])
+def test_hidden_comment_reflow_does_not_mark_retained_prose(
+    remove_number, deleting_side,
+):
+    opening = "A stable sentence introduces the conclusion.\n\n"
+    retained = (
+        "<JFcom>\n  Please compare both sets of samples.\n</JFcom>\n"
+        "For both sets of samples, the two methods agree.\n\n"
+    )
+    note = (
+        "<!--RS: These notes repeat details from earlier.\n"
+        "  1. The effects were small\n     and depended on the reference.\n"
+        "  2. The final analysis compares both sets of samples.\n-->\n\n"
+    )
+    ending = "## Discussion\n\nThe results are outside this note.\n"
+    local = opening + "**Check the location.**\n\n" + retained + ending
+    reflowed = note.replace("were small\n     and", "\n\twere small and")
+    if remove_number:
+        reflowed = reflowed.replace("  2. The", "  The")
+    remote = opening + retained + reflowed + ending
+    left, right = (local, remote) if deleting_side == "L" else (remote, local)
+    other = "R" if deleting_side == "L" else "L"
+    proposal = merge_texts(opening + retained + note + ending, left, right)
+    if remove_number:
+        assert retained + f"[{deleting_side}-<!--RS:" in proposal
+        assert f"[{other}-2.]" in proposal
+        assert f"[{other}+" not in proposal
+    else:
+        assert proposal == local
+
+
+def test_comment_conversion_shows_both_wrapper_edits_inside_deletion():
+    opening = "These are unchanged opening words here.\n\n"
+    note = "The note has unchanged words about the data and results."
+    ending = "\n\nThis is the next paragraph with distinct words.\n"
+    base = opening + "<JFcom>\n" + note + "\n</JFcom>" + ending
+    local = opening + ending.lstrip("\n")
+    remote = opening + "<!--\n" + note + "\n-->" + ending
+    proposal = merge_texts(base, local, remote)
+    assert re.search(r"\[L-\s*\[R-<JFcom>", proposal)
+    assert "[R+<!--]" in proposal and "[R+-->]" in proposal
+
+
+def test_retained_passage_is_neither_deleted_nor_readded(monkeypatch):
+    opening = "The experiment concluded this week.\n\n"
+    retained = (
+        "Keep this passage because the original figures provide reliable "
+        "measurements at every temperature.\n\n"
+    )
+    note = (
+        "<!--RS: A shorter draft said Keep this passage before the final "
+        "slides. 2. Another note about the old instrument. -->\n\n"
+    )
+    ending = "## Discussion\n\nA later section describes the next steps.\n"
+    base = opening + retained + note + ending
+    local = opening + "**Please review the wording.**\n\n" + retained + ending
+    remote = opening + retained + note.replace("2. ", "") + ending
+    old = [t[0] for t in tokenize(base)[1]]
+    new = [t[0] for t in tokenize(local)[1]]
+    source = old.index("Keep")
+    quotation = old.index("Keep", source + 1)
+    destination = new.index("Keep")
+    tail = old.index("##")
+    new_tail = new.index("##")
+    original_diff = word_merge.minimal_opcodes
+
+    def misleading_diff(before, after):
+        if before != old or after != new:
+            return original_diff(before, after)
+        # Reproduce the bad alignment observed on the full RM_ESR file.
+        # The opening words are paired to a quotation in the deleted note.
+        return [
+            ("equal", 0, source, 0, source),
+            ("replace", source, quotation, source, destination),
+            ("equal", quotation, quotation + 3, destination, destination + 3),
+            ("replace", quotation + 3, tail, destination + 3, new_tail),
+            ("equal", tail, len(old), new_tail, len(new)),
+        ]
+
+    monkeypatch.setattr(word_merge, "minimal_opcodes", misleading_diff)
+    proposal = merge_texts(base, local, remote)
+    assert proposal.startswith(local.removesuffix(ending) + "[L-<!--RS:")
+    assert proposal.count(retained.strip()) == 1
+    assert "[L+" not in proposal
+    assert re.findall(r"\[R[+-][^\]]*\]", proposal) == ["[R-2.]"]
+
+
+@pytest.mark.parametrize("remove_break", [False, True])
+@pytest.mark.parametrize("reflow_side", ["L", "R"])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_indented_soft_line_break_is_not_a_word_edit(
+    remove_break, reflow_side, hidden,
+):
+    source = "The control showed a substantial increase in signal.\n"
+    wrapped = source.replace("substantial increase", "substantial\n  increase")
+    base, reflowed = (wrapped, source) if remove_break else (source, wrapped)
+    edited = base.replace("increase", "decrease")
+    if hidden:
+        base, reflowed, edited = (
+            "<!--RS: " + text.rstrip("\n") + " -->\n"
+            for text in (base, reflowed, edited)
+        )
+    local, remote = ((reflowed, edited) if reflow_side == "L"
+                     else (edited, reflowed))
+    assert merge_texts(base, local, remote).split() == edited.split()
+
+
+@pytest.mark.parametrize("fence", [False, True])
+def test_indented_structural_break_is_preserved(fence):
+    before = "alpha beta\n"
+    after = "alpha\n  beta\n" if fence else "alpha\n\n  beta\n"
+    if fence:
+        before, after = ("```\n" + text + "```\n" for text in (before, after))
+    assert [t[0] for t in tokenize(before)[1]] != [
+        t[0] for t in tokenize(after)[1]
+    ]
+    assert merge_texts(before, after, before) == after
+
+
+def test_structural_edit_inside_move_is_applied_without_edit_markers():
+    block = (
+        "```\nalpha bravo charlie delta echo foxtrot golf hotel india "
+        "juliet kilo.\n```\n\n"
+    )
+    stationary = (
+        "# Stable\n\nA stationary section has enough unique words to anchor "
+        "its original position even as surrounding material changes.\n\n"
+        "# More\n\nA second section documents the conclusions.\n\n"
+    )
+    base = block + stationary
+    local = stationary + block
+    remote = base.replace("echo foxtrot", "echo\n  foxtrot")
+    assert [t[0] for t in tokenize(base)[1]] != [
+        t[0] for t in tokenize(remote)[1]
+    ]
+    proposal = merge_texts(base, local, remote)
+    assert "[L m00→ alpha bravo charlie delta echo\n  foxtrot" in proposal
+    assert "[R-" not in proposal and "[R+" not in proposal
+
+
+def test_incompatible_structural_edits_are_marked():
+    base = "```\nalpha beta\n```\n"
+    local = base.replace("alpha beta", "alpha\n  beta")
+    remote = base.replace("alpha beta", "alpha\n\n  beta")
+    proposal = merge_texts(base, local, remote)
+    assert "[L+\n  ]" in proposal and "[R+\n\n  ]" in proposal
+
+
 def test_unedited_move_is_silent():
     base = (
         "# Top\n\nIntro words stay here.\n\n"
@@ -145,6 +295,47 @@ def test_unedited_move_is_silent():
     assert merge_texts(base, local, remote) == local.replace(
         "Closing words", "Final words"
     )
+
+
+def test_move_extends_past_first_plausible_repeated_phrase():
+    before = (
+        "delta echo foxtrot delta echo alfa bravo alfa bravo bravo echo echo "
+        "echo bravo bravo bravo echo echo delta echo foxtrot "
+        "charlie bravo echo"
+    )
+    after = before.replace("foxtrot delta echo", "foxtrot new charlie", 1)
+    sections = [
+        f"### Heading {i}\n\n"
+        + " ".join(f"original{i}{j}" for j in range(14)) + "\n\n"
+        for i in range(4)
+    ]
+    old = tokenize(sections[0] + before + "\n\n" + "".join(sections[1:]))[1]
+    new = tokenize("".join(sections[:3]) + after + "\n\n" + sections[3])[1]
+    [(a, b, c, d)] = find_moves(old, new)
+    assert joined(old[a:b]) == before
+    assert joined(new[c:d]) == after
+
+
+@pytest.mark.parametrize("agreed_destination", [False, True])
+def test_two_sided_move_marks_competing_destinations(agreed_destination):
+    passage = "Alpha bravo charlie delta echo foxtrot golf hotel india."
+    sections = [
+        f"### Section {i}\n\n"
+        + " ".join(f"word{i}{j:02}" for j in range(14)) + ".\n\n"
+        for i in range(6)
+    ]
+    base = "".join(sections[:3]) + passage + "\n\n" + "".join(sections[3:])
+    local = sections[0] + passage + "\n\n" + "".join(sections[1:])
+    remote = local if agreed_destination else (
+        "".join(sections[:5]) + passage + "\n\n" + sections[5]
+    )
+    proposal = merge_texts(base, local, remote)
+    if agreed_destination:
+        assert proposal.split() == local.split()
+    else:
+        assert f"[L m00→ {passage}]" in proposal
+        assert f"[-{passage}][L+[L →m00]][R+[R →m01]]" in proposal
+        assert f"[R m01→ {passage}]" in proposal
 
 
 def test_bracketed_parts_keep_brackets_balanced():
@@ -305,7 +496,11 @@ def conflicted_repo(tmp_path, monkeypatch):
         "if os.environ.get('WMERGE_TEST_SCRIPT'):\n"
         "    import shutil\n"
         "    shutil.copy(args[3], os.environ['WMERGE_TEST_SCRIPT'])\n"
-        "if os.environ.get('WMERGE_TEST_EDIT'):\n"
+        "if os.environ.get('WMERGE_TEST_RESOLUTION'):\n"
+        "    from pathlib import Path\n"
+        "    Path(args[4]).write_bytes(\n"
+        "        Path(os.environ['WMERGE_TEST_RESOLUTION']).read_bytes())\n"
+        "elif os.environ.get('WMERGE_TEST_EDIT'):\n"
         "    text = open(args[5], encoding='utf-8').read()\n"
         "    open(args[4], 'w', encoding='utf-8').write(text)\n"
     )
@@ -369,6 +564,20 @@ def test_installed_mergetool(conflicted_repo, monkeypatch, capsys):
     git("mergetool", "--no-prompt", "-t", "pydifft")
     assert Path("story.md").read_text() == "Hello my name is definitely Bob\n"
     assert git("status", "--short", "--", "story.md") == "M  story.md"
+
+
+def test_mergetool_stages_exact_indented_left_edit(
+    conflicted_repo, monkeypatch, tmp_path,
+):
+    command_line.main(["--add_to_git", "wmerge"])
+    resolution = tmp_path / "resolution.md"
+    expected = b"Hello, my name is\n  definitely Bob.\n\nI kept this edit.\n"
+    resolution.write_bytes(expected)
+    monkeypatch.setenv("WMERGE_TEST_RESOLUTION", str(resolution))
+    git("mergetool", "--no-prompt", "-t", "pydifft")
+    assert Path("story.md").read_bytes() == expected
+    assert subprocess.check_output(["git", "show", ":story.md"]) == expected
+    assert not git("ls-files", "-u", "--", "story.md")
 
 
 def test_install_sets_diff3_only_when_needed(conflicted_repo):

@@ -1,4 +1,5 @@
 import json
+from itertools import permutations
 import os
 from pathlib import Path
 import shlex
@@ -105,6 +106,70 @@ def test_prose_added_above_a_stationary_heading_is_not_a_move():
     after = before.replace("### Water", "New opening paragraph.\n\n### Water")
     assert annotate_moves(before, after, "markdown") == (
         (before, []), (after, []), {},
+    )
+
+
+@pytest.mark.parametrize("wrapper", [("<!--", "-->"), ("<JFcom>", "</JFcom>")])
+@pytest.mark.parametrize("rewrite_opening", [False, True])
+def test_move_destination_is_the_passage_not_its_quotation(
+    wrapper, rewrite_opening,
+):
+    opening = "some stuff describes the original samples"
+    rest = (
+        "followed by a detailed treatment of the theory and its "
+        "validation today."
+    )
+    passage = opening + " " + rest
+    moved = ("revised0 revised1 revised2 revised3 revised4 revised5 " + rest
+             if rewrite_opening else passage)
+    sections = [
+        f"### Section {i}\n\n"
+        + " ".join(f"word{i}{j:02}" for j in range(12)) + ".\n\n"
+        for i in range(6)
+    ]
+    quote = f"{wrapper[0]} See {opening} below. {wrapper[1]}"
+    base = sections[0] + passage + "\n\n" + "".join(sections[1:])
+    local = (
+        "".join(sections[:3]) + quote + "\n\n" + "".join(sections[3:5])
+        + moved + "\n\n" + sections[5]
+    )
+    _, (right, ends), balanced = annotate_moves(base, local, "markdown")
+    assert quote in right
+    destination = rest if rewrite_opening else passage
+    assert f"[m00→ {destination}]" in right
+    properties = [
+        dict(lnum=line, col=col, id=id_, length=width)
+        for _, id_, line, col, width in ends
+    ]
+    assert strip_markers(right.encode(), properties, balanced) == (
+        local.encode()
+    )
+    remote = base.replace("validation today", "confirmation today")
+    proposal = merge_texts(base, local, remote)
+    assert quote in proposal
+    assert f"[L m00→ {destination.split('validation')[0]}" in proposal
+    assert "[R-validation][R+confirmation]" in proposal
+
+
+@pytest.mark.parametrize("order", tuple(permutations(range(4))))
+def test_one_sided_section_reorders_preserve_content(order):
+    sections = [
+        f"### {letter}\n\n"
+        + " ".join(f"{letter}{i:02}" for i in range(10)) + ".\n\n"
+        for letter in "ABCD"
+    ]
+    ending = "### End\n\nStable closing content stays right here.\n"
+    base = "# Start\n\n" + "".join(sections) + ending
+    edited = "# Start\n\n" + "".join(sections[i] for i in order) + ending
+    assert merge_texts(base, edited, base).split() == edited.split()
+    assert merge_texts(base, base, edited).split() == edited.split()
+    _, (right, ends), balanced = annotate_moves(base, edited, "markdown")
+    properties = [
+        dict(lnum=line, col=col, id=id_, length=width)
+        for _, id_, line, col, width in ends
+    ]
+    assert strip_markers(right.encode(), properties, balanced) == (
+        edited.encode()
     )
 
 

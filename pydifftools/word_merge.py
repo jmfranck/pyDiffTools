@@ -22,42 +22,61 @@ from .wrap_sentences import markdown_syntax, structural_rows
 BREAKS = ("¶", "↵")
 
 
-def tokenize(text, filetype="markdown"):
+def tokenize(text, filetype="markdown", *, with_comment_gaps=False):
     """Split text into (key, word, gap) tokens.
 
     Line breaks that matter to the typesetting -- blank lines, and breaks
     next to headers, list items, fences and other lines that
     classify_lines will not rewrap -- become tokens of their own, with key
     "¶" (blank line) or "↵", so a word diff can neither drop nor merge
-    them.  Comments and math are masked first, as in
-    line_alignment.align_line_breaks, so breaks inside them stay free.
+    them. HTML comment wrapping stays in gaps because it has no rendered
+    layout. ``with_comment_gaps`` also returns the indices of those gaps.
     """
     # {{{ which rows are freely rewrappable prose
     rows = text.splitlines(keepends=True)
     starts = [0]
     for row in rows:
         starts.append(starts[-1] + len(row))
+    comments, _, _, allowed = structural_rows(text, filetype)
     free = [
         flag and not re.match(
             r"[ \t]*(?:[-+*]|[0-9]+[.)])[ \t]|[ \t]*>", row,
         )
-        for flag, row in zip(structural_rows(text, filetype)[3], rows)
+        for flag, row in zip(allowed, rows)
     ]
     # }}}
     words = list(re.finditer(r"\S+", text))
     lead = text[: words[0].start()] if words else text
     tokens = []
+    comment = 0
+    comment_gaps = set()
     for k, match in enumerate(words):
         end = words[k + 1].start() if k + 1 < len(words) else len(text)
         gap = text[match.end(): end]
-        if "\n" in gap and k + 1 < len(words):
-            before = bisect_right(starts, match.start()) - 1
-            after = bisect_right(starts, words[k + 1].start()) - 1
-            if after - before > 1 or not (free[before] and free[after]):
-                tokens.append((match.group(), match.group(), ""))
-                tokens.append(("¶" if after - before > 1 else "↵", gap, ""))
-                continue
+        if k + 1 < len(words) and (with_comment_gaps or "\n" in gap):
+            while (comment < len(comments)
+                   and comments[comment][1] <= match.start()):
+                comment += 1
+            # Wrapping or indenting hidden comment text does not change its
+            # layout, even when a continuation looks like a Markdown list.
+            inside_comment = comment < len(comments) and (
+                comments[comment][0] <= match.start()
+                and words[k + 1].end() <= comments[comment][1]
+            )
+            if inside_comment and with_comment_gaps:
+                comment_gaps.add(len(tokens))
+            if "\n" in gap and not inside_comment:
+                before = bisect_right(starts, match.start()) - 1
+                after = bisect_right(starts, words[k + 1].start()) - 1
+                if after - before > 1 or not (free[before] and free[after]):
+                    tokens.append((match.group(), match.group(), ""))
+                    tokens.append((
+                        "¶" if after - before > 1 else "↵", gap, "",
+                    ))
+                    continue
         tokens.append((match.group(), match.group(), gap))
+    if with_comment_gaps:
+        return lead, tokens, comment_gaps
     return lead, tokens
 
 
@@ -123,15 +142,52 @@ def conflict_views(text, *, with_sides=False):
     return result
 
 
+def alignment_keys(tokens, filetype):
+    """Keep prose and quoted text in comments in distinct match domains."""
+    keys = [t[0] for t in tokens]
+    if filetype != "markdown":
+        return keys
+    text = "".join(word + gap for _, word, gap in tokens)
+    if "<" not in text:
+        return keys
+    syntax = markdown_syntax(text)
+    spans = list(syntax.comments)
+    opened = {}
+    for tag in syntax.html_tags:
+        match = re.fullmatch(r"<(/?)([a-z]{2}com(?:-[\w-]+)?)\s*>",
+                             tag[0], re.I)
+        if match:
+            name = match[2].lower()
+            if not match[1]:
+                opened[name] = tag.start()
+            elif name in opened:
+                spans.append((opened.pop(name), tag.end()))
+    stop = offset = 0
+    pending = iter(sorted(spans))
+    span = next(pending, None)
+    for i, (_, word, gap) in enumerate(tokens):
+        while span is not None and span[0] <= offset:
+            stop = max(stop, span[1])
+            span = next(pending, None)
+        if offset < stop and keys[i] not in BREAKS:
+            keys[i] = "⟦comment⟧" + keys[i]
+        offset += len(word) + len(gap)
+    return keys
+
+
 # also used by: tests/test_word_merge.py to distinguish deletion from moves.
-def find_moves(old, new, seed=4, min_move=6, *, filetype="markdown"):
-    """Return disjoint old and new token spans of detected moves."""
+def find_moves(old, new, seed=4, min_move=6, *, filetype="markdown",
+               with_anchors=False, keys=None):
+    """Return disjoint move spans and optionally the long stationary runs."""
+    old_keys, new_keys = keys if keys is not None else (
+        alignment_keys(old, filetype), alignment_keys(new, filetype),
+    )
     # {{{ runs of seed-word sequences that occur once in each text
     counts = {}
-    for which, seq in enumerate((old, new)):
+    for which, seq in enumerate((old_keys, new_keys)):
         for i in range(len(seq) - seed + 1):
             entry = counts.setdefault(
-                tuple(t[0] for t in seq[i: i + seed]), [0, 0, 0, 0]
+                tuple(seq[i: i + seed]), [0, 0, 0, 0]
             )
             entry[which] += 1
             entry[2 + which] = i
@@ -195,6 +251,7 @@ def find_moves(old, new, seed=4, min_move=6, *, filetype="markdown"):
     for chain in chains:
         for step in (-1, 1):
             while True:
+                extension = (1, 0, 0)
                 for skip_old, skip_new in product(range(4), repeat=2):
                     # first old/new indices past the skipped words
                     i = (chain[0] - 1 - skip_old if step < 0
@@ -206,13 +263,14 @@ def find_moves(old, new, seed=4, min_move=6, *, filetype="markdown"):
                            and 0 <= j + step * size < len(new)
                            and i + step * size not in fixed[0]
                            and j + step * size not in fixed[1]
-                           and old[i + step * size][0]
-                           == new[j + step * size][0]
+                           and old_keys[i + step * size]
+                           == new_keys[j + step * size]
                            and old[i + step * size][0] not in BREAKS):
                         size += 1
-                    if size >= 2:
-                        break
-                else:
+                    if size > extension[0]:
+                        extension = (size, i, j)
+                size, i, j = extension
+                if size < 2:
                     break
                 if step < 0:
                     chain[0] = i - size + 1
@@ -294,7 +352,8 @@ def find_moves(old, new, seed=4, min_move=6, *, filetype="markdown"):
                     removed.update(range(a, b))
                     inserted.update(range(c, d))
             for (i, a, b), (j, c, d) in candidates:
-                if i not in removed or j not in inserted:
+                if (i not in removed or j not in inserted
+                        or old_keys[a] != new_keys[c]):
                     continue
                 if any(x <= a < b <= y and u <= c < d <= v
                        for x, y, u, v in spans):
@@ -303,6 +362,9 @@ def find_moves(old, new, seed=4, min_move=6, *, filetype="markdown"):
                          if not (a < y and x < b or c < v and u < d)]
                 spans.append((a, b, c, d))
         # }}}
+    if with_anchors:
+        return spans, [runs[k] for k in sorted(in_place)
+                       if runs[k][2] >= 2 * seed]
     return spans
 
 
@@ -333,12 +395,15 @@ def merge_texts(
     ``[L-John][L+Bob]`` and ``[R-cheese][R+ham]``.
     With ``with_draft``, return the editable draft and the proposal.
     """
-    leads, tokens = zip(*(tokenize(t, filetype)
-                          for t in (base, local, remote)))
+    base_lead, base_tokens, comment_gaps = tokenize(
+        base, filetype, with_comment_gaps=True,
+    )
+    leads, tokens = zip((base_lead, base_tokens), tokenize(local, filetype),
+                        tokenize(remote, filetype))
     tokens = list(tokens)
     tags = {1: "L", 2: "R"}
 
-    def diff_hunks(old, new, side, new_lead, places):
+    def diff_hunks(old, new, side, new_lead, places, anchors=(), keys=None):
         """Hunks turning old into new, and the (base index, new index,
         token) triples left unchanged.
 
@@ -348,9 +413,31 @@ def merge_texts(
         """
         changes = []
         pairs = []
-        for operation, i1, i2, j1, j2 in minimal_opcodes(
-            [t[0] for t in old], [t[0] for t in new]
-        ):
+        old_keys, new_keys = keys if keys is not None else (
+            alignment_keys(old, filetype), alignment_keys(new, filetype),
+        )
+        # {{{ pin the selected in-order matches before diffing the gaps
+        # A gap can contain a quotation of text already matched by an
+        # anchor. Comparing only the gaps keeps that quotation from taking
+        # the place of the retained passage.
+        opcodes = []
+        i = j = 0
+        for a, c, n in (*anchors, (len(old), len(new), 0)):
+            overlap = max(0, i - a, j - c)
+            if overlap and overlap >= n:
+                continue
+            a, c, n = a + overlap, c + overlap, n - overlap
+            opcodes.extend(
+                (op, i + b, i + d, j + u, j + v)
+                for op, b, d, u, v in minimal_opcodes(
+                    old_keys[i:a], new_keys[j:c],
+                )
+            )
+            i, j = a + n, c + n
+            if n:
+                opcodes.append(("equal", a, i, c, j))
+        # }}}
+        for operation, i1, i2, j1, j2 in opcodes:
             if operation == "equal":
                 pairs += [(places[i], j, new[j])
                           for i, j in zip(range(i1, i2), range(j1, j2))]
@@ -407,11 +494,17 @@ def merge_texts(
     def one_side(hunks, side):
         return [h for h in hunks if h["side"] == side]
 
+    def layout_only(hunk):
+        return [t[0] for t in tokens[0][hunk["start"]:hunk["stop"]]
+                if t[0] not in BREAKS] == [
+            t[0] for t in hunk["tokens"] if t[0] not in BREAKS
+        ]
+
     def render(start, stop, chosen, show_all):
         """Tokens of base[start:stop] merged with the chosen hunks.
 
-        With show_all, every hunk is bracketed (inside moves); otherwise
-        only clashing ones are.
+        With show_all, word changes are bracketed inside moves. Layout
+        changes are bracketed only when both sides change them differently.
         """
         # {{{ clusters of hunks with overlapping base ranges
         clusters = []
@@ -434,8 +527,18 @@ def merge_texts(
         #     move marks are never joined into other brackets
         groups = []
         for cluster in clusters:
-            cluster["barrier"] = any(
-                t[0] in ("m→", "→m")
+            layout = [h for h in cluster["hunks"] if layout_only(h)]
+            content = [h for h in cluster["hunks"] if not layout_only(h)]
+            layout_sides = {h["side"] for h in layout}
+            content_sides = {h["side"] for h in content}
+            if content and len(layout_sides) == 1:
+                # A layout change cannot compete with the other side's
+                # removal or replacement of the surrounding text.
+                cluster["hunks"] = [h for h in cluster["hunks"]
+                                    if h in content
+                                    or h["side"] in content_sides]
+            cluster["barrier"] = not content or any(
+                t[0].startswith("m→") or t[0] == "→m"
                 for h in cluster["hunks"] for t in h["tokens"]
             )
             versions = [
@@ -445,7 +548,7 @@ def merge_texts(
                 )]
                 for side in (1, 2)
             ]
-            cluster["shown"] = show_all or (
+            cluster["shown"] = (show_all and bool(content)) or (
                 len({h["side"] for h in cluster["hunks"]}) == 2
                 and versions[0] != versions[1]
             )
@@ -616,6 +719,7 @@ def merge_texts(
     zones = []
     draft = base
     applied = {}
+    match_keys = [alignment_keys(seq, filetype) for seq in tokens]
     if merged is not None:
         draft, conflicts, arms = conflict_views(merged, with_sides=True)
         draft_lead, draft_tokens = tokenize(draft, filetype)
@@ -625,12 +729,11 @@ def merge_texts(
             offsets.append(position)
             position += len(word) + len(gap)
         offsets.append(position)
-        draft_keys = [t[0] for t in draft_tokens]
-        base_keys = [t[0] for t in tokens[0]]
+        draft_keys = alignment_keys(draft_tokens, filetype)
         side_keys = {side: [t[0] for t in tokens[side]] for side in (1, 2)}
         mapped = {}
         for operation, i1, i2, j1, j2 in minimal_opcodes(
-            base_keys, draft_keys
+            match_keys[0], draft_keys
         ):
             if operation == "equal":
                 mapped.update(zip(range(j1, j2), range(i1, i2)))
@@ -662,19 +765,22 @@ def merge_texts(
     pairs = {}
     for side in (1, 2):
         old, new = tokens[0], tokens[side]
-        spans = find_moves(old, new, seed, min_move, filetype=filetype)
+        spans, stationary = find_moves(
+            old, new, seed, min_move, filetype=filetype, with_anchors=True,
+            keys=(match_keys[0], match_keys[side]),
+        )
         if merged is not None and conflicts:
             # {{{ distinguish applied moves from similar new passages
             # Confirm both locations in Git's draft rather than inferring
             # the destination from the base-coordinate insertion hunk.
             # The moving side's conflict arm tells us if the original is
             # still there, even when a few of its words were edited.
-            side_keys = [t[0] for t in new]
+            side_keys = match_keys[side]
             arm_keys = [[t[0] for t in tokenize(pair[side - 1], filetype)[1]]
                         for pair in arms]
             rejected = set()
             for a, b, c, d in spans:
-                original = base_keys[a:b]
+                original = match_keys[0][a:b]
                 restored = [
                     (k, start, end, min(stop, hi))
                     for start, end, stop in draft_occurrences(original)
@@ -690,7 +796,9 @@ def merge_texts(
                 arm = arm_keys[zone]
                 if any(i < c or i + len(original) > d
                        for i in occurrences(side_keys, original)) or sum(
-                    j - i for op, i, j, _, _ in minimal_opcodes(original, arm)
+                    j - i for op, i, j, _, _ in minimal_opcodes(
+                        [t[0] for t in old[a:b]], arm,
+                    )
                     if op == "equal"
                 ) >= max(seed, (len(original) + 1) // 2):
                     rejected.add((a, b, c, d))
@@ -709,7 +817,7 @@ def merge_texts(
             # }}}
         # {{{ diff what is left, with each moved span as a placeholder
         old_cut, places = [], []
-        new_cut = []
+        new_cut, new_places = [], []
         position = 0
         for a, b, c, d in sorted(spans):
             old_cut += old[position:a] + [(f"⟦m{side}.{a}⟧", "", "")]
@@ -721,10 +829,29 @@ def merge_texts(
         for a, b, c, d in sorted(spans, key=lambda s: s[2]):
             new_cut += new[position:c]
             new_cut.append((f"⟦t{side}.{a}⟧", "", new[d - 1][2]))
+            new_places += range(position, c + 1)
             position = d
         new_cut += new[position:]
+        new_places += range(position, len(new))
+        # Exact heading moves can supersede part of an in-place run.
+        # Only translate anchors that survived masking on both sides.
+        old_indices = {j: i for i, j in enumerate(places[:-1])
+                       if old_cut[i][0] == old[j][0]}
+        new_indices = {j: i for i, j in enumerate(new_places)
+                       if new_cut[i][0] == new[j][0]}
+        anchors = [(i, j, n) for a, c, n in stationary
+                   if (i := old_indices.get(a)) is not None
+                   and (j := new_indices.get(c)) is not None
+                   and old_indices.get(a + n - 1) == i + n - 1
+                   and new_indices.get(c + n - 1) == j + n - 1]
+        cut_keys = (
+            [match_keys[0][j] if old_indices.get(j) == i else old_cut[i][0]
+             for i, j in enumerate(places[:-1])],
+            [match_keys[side][j] if new_indices.get(j) == i else new_cut[i][0]
+             for i, j in enumerate(new_places)],
+        )
         found, pairs[side] = diff_hunks(old_cut, new_cut, side,
-                                        leads[side], places)
+                                        leads[side], places, anchors, cut_keys)
         hunks += found
         moves += [
             {"side": side, "a": a, "b": b, "chunk": new[c:d],
@@ -740,17 +867,27 @@ def merge_texts(
         for i, j, token in pairs[side]:
             # only where the next word also matches, so the whitespace
             # sits between the same two words
-            if token != tokens[0][i] and (i + 1, j + 1) in following:
+            if i not in comment_gaps and token != tokens[0][i] \
+                    and (i + 1, j + 1) in following:
                 merged_base[i] = token
     tokens[0] = merged_base
     # }}}
     # {{{ show a move, with the mover's edits and the other side's
     #     in-place edits, when the other side edited it or it touches a
     #     conflict
+    targets = {key: h for h in hunks for key, _, _ in h["tokens"]
+               if key.startswith("⟦t")}
+    destinations = {}
+    for move in moves:
+        destinations.setdefault((move["a"], move["b"]), set()).add(
+            targets[move["target"]]["start"],
+        )
+    competing_spans = {span for span, locations in destinations.items()
+                       if len(locations) > 1}
     for move in moves:
         a, b = move["a"], move["b"]
-        target = next(h for h in hunks
-                      if any(t[0] == move["target"] for t in h["tokens"]))
+        target = targets[move["target"]]
+        competing = (a, b) in competing_spans
         # (hunks holding the other side's own moves stay where they are)
         inside = [
             h for h in hunks
@@ -767,18 +904,22 @@ def merge_texts(
             {k for k, (z0, z1) in enumerate(zones)
              if target["start"] <= z1 and target["stop"] >= z0},
         ]
-        if (move["side"], a) in applied:
+        if competing:
+            # Let the editor choose between the two destinations. Keep
+            # both moves visible and keep the source if it was conflicted.
+            applied.pop((move["side"], a), None)
+        elif (move["side"], a) in applied:
             ends = [{applied[move["side"], a][0]}, set()]
         # Prose within one conflict is already shown by that conflict. Keep
         # a complete heading paired even when both ends touch the same hunk.
-        if not (inside or ends[0] | ends[1]) or (
+        if not competing and (not (inside or ends[0] | ends[1]) or (
             ends[0] and ends[0] == ends[1] and not (
                 filetype == "markdown"
                 and re.fullmatch(
                     r"#{1,6}[ \t]+\S[^\n]*", joined(move["chunk"]),
                 )
             )
-        ):
+        )):
             continue
         move["text"] = joined(render(
             a, b,
@@ -852,7 +993,9 @@ def merge_texts(
             parts.append(dict(
                 hunk, start=move["a"], stop=move["b"],
                 tokens=[(
-                    "m→",
+                    "m→" + (move["tag"] if (move["a"], move["b"])
+                            in competing_spans
+                            else ""),
                     "[" + move["tag"].replace(" m", " →m") + "]",
                     tokens[0][move["b"] - 1][2],
                 )] if "text" in move else [],
@@ -867,7 +1010,7 @@ def merge_texts(
         # the hunk was, and a move mark keeps the base's line layout
         for k, part in enumerate(parts):
             if k or part["start"] != hunk["start"] or any(
-                t[0] == "m→" for t in part["tokens"]
+                t[0].startswith("m→") for t in part["tokens"]
             ):
                 part["before"] = None
         pieces += parts
