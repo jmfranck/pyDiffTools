@@ -43,7 +43,7 @@ def annotate_moves(base, current, filetype):
     """Show the original at both ends on the left and mark the new text."""
     old_lead, old = tokenize(base, filetype)
     new_lead, new = tokenize(current, filetype)
-    moves = find_moves(old, new)
+    moves = find_moves(old, new, filetype=filetype)
     if not moves:
         return (base, []), (current, []), {}
 

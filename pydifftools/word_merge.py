@@ -7,7 +7,7 @@ side edited in place can be shown, with both sets of edits, at both ends
 of the move -- even where Git reported no conflict.
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from itertools import product
 from pathlib import Path
 import re
@@ -16,7 +16,7 @@ import tempfile
 
 from .command_registry import register_command
 from .line_alignment import align_line_breaks, minimal_opcodes
-from .wrap_sentences import structural_rows
+from .wrap_sentences import markdown_syntax, structural_rows
 
 # keys of the tokens for line breaks that matter (blank line, other)
 BREAKS = ("¶", "↵")
@@ -124,7 +124,7 @@ def conflict_views(text, *, with_sides=False):
 
 
 # also used by: tests/test_word_merge.py to distinguish deletion from moves.
-def find_moves(old, new, seed=4, min_move=6):
+def find_moves(old, new, seed=4, min_move=6, *, filetype="markdown"):
     """Return disjoint old and new token spans of detected moves."""
     # {{{ runs of seed-word sequences that occur once in each text
     counts = {}
@@ -255,6 +255,54 @@ def find_moves(old, new, seed=4, min_move=6):
                             or c < s[3] and d > s[2] for s in spans):
             spans.append((a, b, c, d))
     # }}}
+    if filetype == "markdown":
+        # {{{ pair whole headings which the line diff deletes and inserts
+        # An unchanged heading can cross prose without crossing any other
+        # heading. Keep it intact and outside the prose-length threshold.
+        def headings(tokens):
+            offsets = [0]
+            for _, word, gap in tokens:
+                offsets.append(offsets[-1] + len(word) + len(gap))
+            text = "".join(word + gap for _, word, gap in tokens)
+            syntax = markdown_syntax(text)
+            protected = syntax.literal + syntax.comments + syntax.equations
+            lines = text.splitlines(keepends=True)
+            positions = {}
+            offset = 0
+            for row, line in enumerate(lines):
+                match = re.match(r" {0,3}(#{1,6}[ \t]+\S.*)", line)
+                if match and not any(a <= offset + match.start(1) < b
+                                     for a, b in protected):
+                    key = line.rstrip("\r\n")
+                    positions[key] = None if key in positions else (
+                        row, bisect_left(offsets, offset + match.start(1)),
+                        bisect_left(offsets, offset + len(key)),
+                    )
+                offset += len(line)
+            return lines, positions
+
+        before, old_headings = headings(old)
+        after, new_headings = headings(new)
+        candidates = [
+            (old_headings[h], new_headings[h]) for h in old_headings
+            if old_headings[h] and new_headings.get(h)
+        ]
+        if candidates:
+            removed, inserted = set(), set()
+            for op, a, b, c, d in minimal_opcodes(before, after):
+                if op != "equal":
+                    removed.update(range(a, b))
+                    inserted.update(range(c, d))
+            for (i, a, b), (j, c, d) in candidates:
+                if i not in removed or j not in inserted:
+                    continue
+                if any(x <= a < b <= y and u <= c < d <= v
+                       for x, y, u, v in spans):
+                    continue
+                spans = [(x, y, u, v) for x, y, u, v in spans
+                         if not (a < y and x < b or c < v and u < d)]
+                spans.append((a, b, c, d))
+        # }}}
     return spans
 
 
@@ -614,7 +662,7 @@ def merge_texts(
     pairs = {}
     for side in (1, 2):
         old, new = tokens[0], tokens[side]
-        spans = find_moves(old, new, seed, min_move)
+        spans = find_moves(old, new, seed, min_move, filetype=filetype)
         if merged is not None and conflicts:
             # {{{ distinguish applied moves from similar new passages
             # Confirm both locations in Git's draft rather than inferring
@@ -721,9 +769,15 @@ def merge_texts(
         ]
         if (move["side"], a) in applied:
             ends = [{applied[move["side"], a][0]}, set()]
-        # a move within one conflict is already shown by that conflict
+        # Prose within one conflict is already shown by that conflict. Keep
+        # a complete heading paired even when both ends touch the same hunk.
         if not (inside or ends[0] | ends[1]) or (
-            ends[0] and ends[0] == ends[1]
+            ends[0] and ends[0] == ends[1] and not (
+                filetype == "markdown"
+                and re.fullmatch(
+                    r"#{1,6}[ \t]+\S[^\n]*", joined(move["chunk"]),
+                )
+            )
         ):
             continue
         move["text"] = joined(render(

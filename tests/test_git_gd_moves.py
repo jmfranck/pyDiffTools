@@ -11,6 +11,7 @@ from pydifftools import command_line, git_gd, git_gd_qt
 from pydifftools.git_gd_moves import (
     annotate_moves, render, strip_markers, write_back,
 )
+from pydifftools.word_merge import merge_texts
 
 
 STAYED = (
@@ -58,6 +59,53 @@ def test_destination_precedes_adjacent_move_source_in_both_panes():
     (left, _), (right, _), _ = annotate_moves(base, new, "markdown")
     assert f"[m00→ {first}]\n\n[{second} →m01]" in left
     assert f"[m00→ {first}][→m01]\n\n" in right
+
+
+def test_exact_short_heading_moved_past_prose_in_both_tools():
+    heading = "### Water\n\n"
+    prose = (
+        "Several clear sentences discuss how the samples were prepared.\n"
+        "The first controlled experiment quantifies water density.\n\n"
+    )
+    start = "# Results\n\n"
+    end = "### Next\n\nThis text stays at the end.\n"
+    base = start + heading + prose + end
+    local = start + prose + heading + end
+    remote_prose = prose.replace("first controlled", "second controlled")
+    merged = (
+        start + "<<<<<<< local\n" + prose + heading
+        + "||||||| base\n" + heading + prose
+        + "=======\n" + heading + remote_prose + ">>>>>>> remote\n" + end
+    )
+
+    (left, _), (right, ends), balanced = annotate_moves(
+        base, local, "markdown",
+    )
+    assert "[### Water →m00]" in left
+    assert "[m00→ ### Water]" in left and "[m00→ ### Water]" in right
+    assert "[→m00]" in right
+    properties = [
+        dict(lnum=line, col=col, id=id_, length=width)
+        for _, id_, line, col, width in ends
+    ]
+    assert strip_markers(right.encode(), properties, balanced) == (
+        local.encode()
+    )
+
+    proposal = merge_texts(base, local, start + heading + remote_prose + end,
+                           merged=merged)
+    assert proposal == (
+        start + "[L →m00]\n\n" + remote_prose
+        + "[L m00→ ### Water]\n\n" + end
+    )
+
+
+def test_prose_added_above_a_stationary_heading_is_not_a_move():
+    before = "# Results\n\n### Water\n\nExisting prose.\n"
+    after = before.replace("### Water", "New opening paragraph.\n\n### Water")
+    assert annotate_moves(before, after, "markdown") == (
+        (before, []), (after, []), {},
+    )
 
 
 def test_show_moves_dispatch(monkeypatch, capsys):
