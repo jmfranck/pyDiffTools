@@ -92,12 +92,16 @@ def align_line_breaks(
     *,
     whole_document=False,
     alignment_only=False,
+    keep_comment_layout=False,
 ):
     """Return changed hunks with original, linted and proposed layouts.
 
     Alignment-only callers share reference whitespace restoration. CPB
     also supplies a width so it can recover working-copy breaks removed
     by alignment before its document-wide width check.
+    With keep_comment_layout, the working copy keeps its whitespace inside
+    HTML comments and on either side of them (CPB); otherwise comments are
+    aligned to the reference like other source (wmatch).
     Width can be a number or a function choosing a limit after restoration.
     Restore whitespace before re-diffing and checking changed source lines.
     """
@@ -384,9 +388,9 @@ def align_line_breaks(
             left = start + tokens[number][1]
             right = start + tokens[number + 1][1]
             region = region_at(current_comments, left)
-            # In Markdown alignment, the working copy owns HTML comment
-            # placement, including the whitespace on either side.
-            if alignment_only and (
+            # CPB lets the working copy own HTML comment placement,
+            # including the whitespace on either side.
+            if keep_comment_layout and (
                 region is not None
                 or region_at(current_comments, right) is not None
             ):
@@ -452,7 +456,7 @@ def align_line_breaks(
             if (
                 prefix != old_prefix
                 and not (
-                    alignment_only
+                    keep_comment_layout
                     and region_at(current_comments, start + tokens[number][1])
                     is not None
                 )

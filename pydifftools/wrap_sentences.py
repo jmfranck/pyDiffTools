@@ -2203,6 +2203,7 @@ def autofix_markdown_file(
         position = 0
         for edit in align_line_breaks(
             baseline or "", content, width=wrapnumber, alignment_only=True,
+            keep_comment_layout=True,
         ):
             output.extend((content[position:edit["start"]], edit["aligned"]))
             position = edit["stop"]

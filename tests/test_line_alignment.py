@@ -83,6 +83,37 @@ def test_wmatch_restores_line_breaks_after_literal_dollar(tmp_path):
     )
 
 
+def test_wmatch_aligns_comment_interiors_and_edges(tmp_path):
+    # git gd rewraps the old copy against the new one, so comment layout
+    # must follow the reference just like prose does.
+    reference = (
+        "In particular,\n"
+        "<!-- The previous topic sentence was very vague,\n"
+        "so I replaced it-->\n"
+        "<!-- and I had to role it back, because it missed\n"
+        "the main point:\n"
+        "If we had formed stable ice, we would have\n"
+        "released heat-->\n"
+        "Considering these results in terms of\n"
+        "previous literature helps to form a more\n"
+    )
+    current = (
+        reference.replace("very vague,\n", "very\nvague, ")
+        .replace("back, because", "back,\nbecause")
+        .replace("missed\nthe", "missed the")
+        .replace("ice, we", "ice,\nwe")
+        .replace("have\nreleased", "have released")
+        .replace("-->\nConsidering", "--> Considering")
+    )
+    old, new = tmp_path / "reference.md", tmp_path / "target.md"
+    old.write_text(reference)
+    new.write_text(current)
+
+    run([str(old), str(new)])
+
+    assert new.read_text() == reference
+
+
 @pytest.mark.parametrize("style,ending", [("|-", "\n"), (">2-", "\r\n")])
 def test_wmatch_matches_yaml_abstract_prose(tmp_path, style, ending):
     old, new = tmp_path / "reference.md", tmp_path / "target.md"
@@ -452,8 +483,9 @@ def test_hidden_source_layout_matches_across_attached_punctuation(
     old.write_bytes(reference.encode())
     new.write_bytes(current.encode())
     run([str(old), str(new)])
-    # wmatch reads text with universal newline handling.
-    assert new.read_text() == current.replace(ending, "\n")
+    # wmatch aligns hidden source to the reference (CPB, below, keeps the
+    # working copy's comment layout).
+    assert new.read_bytes() == reference.encode()
     subprocess.run(["git", "init", str(tmp_path)], check=True,
                    capture_output=True)
     new.write_bytes(reference.encode())
