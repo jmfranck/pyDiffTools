@@ -941,3 +941,59 @@ def test_inserted_word_stays_with_the_line_it_was_joined_to(preserve):
         preserve_reference_lines=preserve,
     )
     assert result["aligned"] == "and this is another line\n"
+
+
+ISOLATED_THE_REFERENCE = (
+    "equilibrium.\n"
+    "(Any heat generated from an unstable embryo\n"
+    "formation would be quickly used up as the\n"
+    "embryo falls apart.)\n"
+)
+ISOLATED_THE_CURRENT = (
+    "equilibrium.\n"
+    "(If formation of a transient embryo generates heat,\n"
+    "the dissolution of another transient embryo absorbs the heat.)\n"
+)
+
+
+def test_isolated_title_lowercase_word_is_not_an_anchor_word():
+    # "the" ends a reference line, and survives a rewrite of the sentence,
+    # but neither of its neighbours is an anchor word, so it must not drag
+    # the reference line break back in after it.
+    restored = ISOLATED_THE_CURRENT
+    for result in reversed(align_line_breaks(
+        ISOLATED_THE_REFERENCE, ISOLATED_THE_CURRENT, width=79,
+        alignment_only=True, keep_comment_layout=True,
+    )):
+        restored = (
+            restored[:result["start"]] + result["aligned"]
+            + restored[result["stop"]:]
+        )
+    assert "heat,\nthe dissolution" in restored
+
+
+def test_cpb_does_not_restore_reference_break_after_isolated_the(tmp_path):
+    # Without an anchor word at "the", the reference line break no longer
+    # returns after it; the optional wrap toward the desired width decides.
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True,
+                       capture_output=True)
+
+    source = tmp_path / "content.md"
+    git("init")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    source.write_text(ISOLATED_THE_REFERENCE)
+    git("add", "content.md")
+    git("commit", "-m", "Base")
+    git("tag", "jf_last")
+    source.write_text(ISOLATED_THE_CURRENT)
+    autofix_markdown_file(source, wrapnumber=79, git_ref="jf_last")
+    assert source.read_text() == (
+        "equilibrium.\n"
+        "(If formation of a transient embryo generates\n"
+        "heat, the dissolution of another transient\n"
+        "embryo absorbs the heat.)\n"
+    )

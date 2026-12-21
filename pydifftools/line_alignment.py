@@ -107,6 +107,7 @@ def align_line_breaks(
     """
     from .wrap_sentences import (
         WORD,
+        anchor_word_pairs,
         classify_lines,
         markdown_blocks,
         markdown_syntax,
@@ -332,9 +333,14 @@ def align_line_breaks(
         for item in minimal_opcodes(reference_lines, lines)
         if item[0] != "equal" and item[3] != item[4]
     ]
-    # {{{ batch word diffs, prefixing each word to keep its hunk isolated
+    # {{{ batch word diffs, prefixing each word to keep its hunk isolated.
+    # The words the diff matches are the anchor words: reference whitespace
+    # is restored at anchor words, so an isolated title-lowercase word is
+    # not one (anchor_word_pairs), or it would drag a chance reference
+    # line break into rewritten prose.
     pairs = []
     old_words, new_words, old_locations, new_locations = [], [], [], []
+    new_values = []
     for hunk, (_, i1, i2, j1, j2) in enumerate(hunks):
         old = tokenize(
             "".join(reference_lines[i1:i2]),
@@ -359,14 +365,20 @@ def align_line_breaks(
                 hidden = region_at(layout[0], base + a) is not None
                 math = region_at(layout[1], base + a) is not None
                 words.append(f"{hunk}:{hidden}:{math}:{source[a:b]}")
+                if words is new_words:
+                    # hidden or math source is never title-lowercase prose
+                    new_values.append(
+                        "" if hidden or math else source[a:b]
+                    )
             locations.extend((hunk, number) for number in range(len(tokens)))
+    # matches[hunk] maps each anchor word's new token to its old token
     matches = [{} for _ in hunks]
-    for operation, a, b, c, d in minimal_opcodes(old_words, new_words):
-        if operation == "equal":
-            for old_index, new_index in zip(range(a, b), range(c, d)):
-                _, old_number = old_locations[old_index]
-                hunk, number = new_locations[new_index]
-                matches[hunk][number] = old_number
+    for old_index, new_index in anchor_word_pairs(
+        minimal_opcodes(old_words, new_words), new_values,
+    ):
+        _, old_number = old_locations[old_index]
+        hunk, number = new_locations[new_index]
+        matches[hunk][number] = old_number
     # }}}
     for hunk, (_, i1, i2, j1, j2) in enumerate(hunks):
         start, stop = starts[j1], starts[j2]
@@ -496,7 +508,8 @@ def align_line_breaks(
 
         spans = []
         if gaps:
-            # {{{ minimal word alignment restores reference whitespace first
+            # {{{ minimal word alignment restores reference whitespace first:
+            # the gap after each anchor word takes its reference gap
             reverse = {old: new for new, old in matches[hunk].items()}
             old_rows = {}
             for number, (row, _, _) in enumerate(old_tokens):

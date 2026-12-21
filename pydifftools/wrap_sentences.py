@@ -48,6 +48,13 @@ SENTENCE_BOUNDARY = re.compile(r"([^.!?]{3}(?:\.\)?|[!?]))([ \n])")
 # attached to a figure's closing ")" (or any "{#id ...}" block) stays inside
 # the word, so a break never lands inside a pandoc-crossref marker.
 WORD = re.compile(r"(?:(?<=\))\{[^}]*\}|\{#[^}]*\}|\S)+")
+# Words that stay lowercase in Title Case. Rewritten prose often keeps one
+# of these by chance, so such a word is an anchor word only when a
+# neighbouring word is an anchor word too (see anchor_word_pairs).
+TITLE_LOWERCASE = frozenset(
+    "a an the and but or nor for so yet as at by from in into of off on "
+    "onto out over per to up upon via with".split()
+)
 # Image syntax stays attached when emitting source, but occupies no width
 # in the caption. The marked endpoints distinguish it from caption text.
 IMAGE_SYNTAX = re.compile(r"\U000f015d[^\U000f0129\U000f017d]*"
@@ -1965,6 +1972,25 @@ def apply_markdown_issue_fix(content, line_number, message):
     return "".join(lines), old_line, after, reason
 
 
+# also used by: line_alignment.align_line_breaks, which restores reference
+# whitespace at the same anchor words.
+def anchor_word_pairs(opcodes, words):
+    """(old, new) indices of the anchor words in a word diff.
+
+    Anchor words are the words of a changed hunk that the word diff
+    matches to the reference. A title-lowercase word ("the", "of", ...)
+    counts only if it is next to another anchor word in both texts, i.e.
+    it is not a matched run of one word. `words` holds the new text's bare
+    words, indexed like the diff's new side.
+    """
+    for tag, a, b, c, d in opcodes:
+        if tag != "equal" or d - c == 1 and words[c].strip(
+            '.,:;!?()[]*"”’'  # noqa: Q000
+        ).lower() in TITLE_LOWERCASE:
+            continue
+        yield from zip(range(a, b), range(c, d))
+
+
 # also used by: tests/test_wrap_check.py.
 def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
     """Apply optional CPB wrapping and joining after the mandatory lint."""
@@ -1973,9 +1999,11 @@ def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
     changed = set()
     anchors = {}
     # {{{ Diff the linted source without editing it. Match words only within
-    # each changed hunk, using a single word diff. Punctuation edits do not
-    # disqualify an anchor word. All anchors on a line must stay together.
-    old, new, locations = [], [], []
+    # each changed hunk, using a single word diff; the matched words are the
+    # anchor words. Punctuation edits do not disqualify an anchor word, but
+    # an isolated title-lowercase word is not one (anchor_word_pairs). All
+    # anchor words on a line must stay together.
+    old, new, locations, values = [], [], [], []
     for operation, a, b, c, d in opcodes(base_rows, rows):
         if operation == "equal":
             continue
@@ -1991,10 +2019,10 @@ def _diff_prose_cleanup(content, baseline, width, desired, slop, opcodes):
                         words.append(marker + value)
                         if words is new:
                             locations.append((i, word.start(), word.end()))
-    for tag, _, _, start, stop in opcodes(old, new):
-        if tag == "equal":
-            for row, left, right in locations[start:stop]:
-                anchors[row] = (anchors.get(row, (left, right))[0], right)
+                            values.append(value)
+    for _, index in anchor_word_pairs(opcodes(old, new), values):
+        row, left, right = locations[index]
+        anchors[row] = (anchors.get(row, (left, right))[0], right)
     # }}}
     # {{{ Optional wrap. The desired width triggers consideration of a break.
     # Use parsed prose bodies so list/quote margins and protected syntax are
