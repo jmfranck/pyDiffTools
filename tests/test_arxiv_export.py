@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import shutil
 import tarfile
@@ -78,3 +79,48 @@ def test_arxiv_packages_a_prebuilt_tex_master(tmp_path, monkeypatch):
             "existing_forarxiv", "existing_forarxiv/ms.tex",
             "existing_forarxiv/body.tex", "existing_forarxiv/local.sty",
         }
+
+
+@pytest.mark.skipif(not shutil.which("pandoc"), reason="requires Pandoc")
+def test_arxiv_converts_svg_figures_with_inkscape(tmp_path, monkeypatch):
+    project = tmp_path / "svg.paper"
+    (project / "Figures").mkdir(parents=True)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    # Record each call, then write the PDF named by --export-filename.
+    (tools / "inkscape").write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >> {tmp_path / 'inkscape.log'}\n"
+        'printf "pdf from %s\\n" "$1" > "${2#--export-filename=}"\n'
+    )
+    (tools / "inkscape").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    monkeypatch.chdir(project)
+    markdown = (
+        "# Main\n\n![Scheme](Figures/scheme.svg){#fig:scheme width=3in}\n\n"
+        "```md\n![Example](Figures/example.svg)\n```\n\n"
+        "# Supporting info\n\nAppendix.\n"
+    )
+    Path("content.md").write_text(markdown)
+    Path("Figures/scheme.svg").write_text("<svg/>\n")
+    Path("main.tex").write_text(r"\RequirePackage{snapshot}" + "\n")
+    Path("build_pdf.sh").write_text(
+        "set -eu\n"
+        "grep -q '](Figures/scheme.pdf)' content.md\n"
+        "grep -q '](Figures/example.svg)' content.md\n"
+        "printf '*{file}{Figures/scheme.pdf}\\n' > main.dep\n"
+        "touch main.pdf\n"
+    )
+    main(["arxiv", "main.tex"])
+    assert Path("content.md").read_text() == markdown
+    assert not Path("Figures/scheme.pdf").exists()
+    log = (tmp_path / "inkscape.log").read_text().splitlines()
+    assert len(log) == 1 and log[0].endswith("Figures/scheme.pdf")
+    name = "svg.paper_forarxiv"
+    with tarfile.open(tmp_path / (name + ".tgz")) as archive:
+        assert set(archive.getnames()) == {
+            name, f"{name}/Figures", f"{name}/Figures/scheme.pdf",
+            f"{name}/main.tex",
+        }
+        member = archive.extractfile(f"{name}/Figures/scheme.pdf")
+        assert member.read().decode().startswith("pdf from ")

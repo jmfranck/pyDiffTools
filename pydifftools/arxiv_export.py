@@ -112,6 +112,40 @@ def arxiv(master, separate=False, source=None):
                 "*.aux", "*.bbl", "*.blg", "*.dep", "*.fls", "*.log", "*.out",
                 "*.pdf.orig", "*.zip", "*.tgz", "*.mp4", "*.h5", "*.hdf5",
             ))
+            # {{{ convert SVG figures to PDF, since pdfLaTeX cannot read SVG
+            # Pandoc finds the real image references, so SVG paths inside
+            # code blocks or ordinary links are left alone.
+            pending = [json.loads(subprocess.run(
+                ["pandoc", "--from=commonmark_x", "--to=json"],
+                input=draft, text=True, stdout=subprocess.PIPE, check=True,
+            ).stdout)["blocks"]]
+            svg_figures = set()
+            while pending:
+                value = pending.pop()
+                if isinstance(value, list):
+                    pending.extend(value)
+                elif isinstance(value, dict):
+                    if (value.get("t") == "Image"
+                            and value["c"][2][0].lower().endswith(".svg")):
+                        svg_figures.add(value["c"][2][0])
+                    pending.append(value.get("c"))
+            if svg_figures and shutil.which("inkscape") is None:
+                raise RuntimeError("Inkscape is needed to convert SVG figures")
+            for figure in sorted(svg_figures):
+                svg = work / figure
+                if not svg.is_file():
+                    raise ValueError(f"Could not find SVG figure {figure}")
+                subprocess.run([
+                    "inkscape", str(svg),
+                    "--export-filename=" + str(svg.with_suffix(".pdf")),
+                ], check=True)
+                draft, count = re.subn(
+                    r"(?<=[(<\s])" + re.escape(figure) + r"(?=[)>\s])",
+                    lambda match: figure[:-4] + ".pdf", draft,
+                )
+                if not count:
+                    raise ValueError(f"Could not rewrite the path {figure}")
+            # }}}
             (work / "content.md").write_text(draft, encoding="utf-8")
             env = os.environ.copy()
             if shutil.which("pdflatex") is None:
