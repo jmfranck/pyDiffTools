@@ -22,7 +22,7 @@ from pydifftools.git_gd import (
     build_entries,
     build_image_difftool_command,
     build_image_score_command,
-    is_raster_image_entry,
+    is_image_entry,
 )
 
 
@@ -838,14 +838,14 @@ def test_gd_opens_added_text_file_without_diff_mode():
 
 def test_gd_routes_common_raster_extensions_to_image_viewer():
     for path in ("plot.png", "photo.JPG", "scan.tiff", "figure.webp"):
-        assert is_raster_image_entry(
+        assert is_image_entry(
             DiffEntry(path=path, added=None, deleted=None)
         )
 
-    assert not is_raster_image_entry(
+    assert not is_image_entry(
         DiffEntry(path="notes.txt", added=1, deleted=1)
     )
-    assert not is_raster_image_entry(
+    assert not is_image_entry(
         DiffEntry(
             path="notes.txt",
             added=1,
@@ -855,6 +855,14 @@ def test_gd_routes_common_raster_extensions_to_image_viewer():
             new_path="notes.txt",
         )
     )
+
+
+def test_gd_routes_vector_images_to_image_section_until_moved_to_text():
+    for path in ("figure.svg", "plot.PDF"):
+        entry = DiffEntry(path=path, added=None, deleted=None)
+        assert is_image_entry(entry)
+        entry.as_text = True
+        assert not is_image_entry(entry)
 
 
 def test_gd_builds_private_image_difftool_command():

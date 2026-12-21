@@ -1,4 +1,5 @@
 import json
+import shutil
 from dataclasses import replace
 
 import numpy as np
@@ -59,6 +60,44 @@ def test_load_image_preserves_transparency(tmp_path):
     assert loaded is not None
     assert loaded.mode == "RGBA"
     assert loaded.getpixel((0, 0)) == (100, 60, 20, 128)
+
+
+@pytest.mark.skipif(
+    shutil.which("inkscape") is None, reason="needs Inkscape",
+)
+def test_load_image_rasterizes_svg_with_inkscape(tmp_path):
+    path = tmp_path / "figure.svg"
+    path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30">'
+        '<rect width="20" height="30" fill="red"/></svg>'
+    )
+
+    loaded = load_image(path)
+
+    assert loaded is not None
+    assert loaded.size == (40, 30)
+    assert loaded.getpixel((5, 5)) == (255, 0, 0, 255)
+    assert loaded.getpixel((35, 5))[3] == 0
+
+
+def test_load_image_stacks_pdf_pages(tmp_path):
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.figure import Figure
+
+    path = tmp_path / "plot.pdf"
+    with PdfPages(path) as pdf:
+        for color in ("red", "blue"):
+            figure = Figure(figsize=(1, 1), facecolor=color)
+            pdf.savefig(figure)
+
+    loaded = load_image(path)
+
+    assert loaded is not None
+    assert loaded.size == (96, 192)
+    red, _, blue = loaded.getpixel((48, 48))
+    assert red > 200 and blue < 50
+    red, _, blue = loaded.getpixel((48, 144))
+    assert red < 50 and blue > 200
 
 
 def test_load_image_keeps_an_opaque_source_without_alpha(tmp_path):

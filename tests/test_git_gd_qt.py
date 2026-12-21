@@ -140,3 +140,33 @@ def test_text_statistics_fill_in_and_preserve_scroll_position(monkeypatch):
     ]
     window.close()
     assert app is not None
+
+
+def test_vector_image_moves_to_text_section(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import pydifftools.git_gd_qt as git_gd_qt
+    from pydifftools.git_gd_qt import DiffWindow
+
+    monkeypatch.setattr(
+        git_gd_qt, "numstat_for_paths", lambda diff_args, paths: (7, 3)
+    )
+    app = QApplication.instance() or QApplication([])
+    text = DiffEntry(path="notes.txt", added=2, deleted=3)
+    figure = DiffEntry(path="figure.svg", added=None, deleted=None)
+    window = DiffWindow(
+        "repo", [], [text, figure], start_image_scores=False
+    )
+    assert window.model.data(window.model.index(1, 1)) == "rgb … a …"
+
+    window.move_to_text(figure)
+    window.score_pool.waitForDone()
+    app.processEvents()
+
+    assert window.model.entries == [figure, text]
+    assert window.model.data(window.model.index(0, 1)) == "-3 / +7"
+    assert window.model.entries[
+        window.table.currentIndex().row()
+    ] is figure
+    window.close()

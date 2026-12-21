@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
 from PySide6.QtCore import (
@@ -20,6 +21,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QHeaderView,
+    QMenu,
     QMessageBox,
     QStyle,
     QStyledItemDelegate,
@@ -31,10 +33,11 @@ if TYPE_CHECKING:
     from .git_gd import DiffEntry
 
 from .git_gd import (
+    VECTOR_IMAGE_SUFFIXES,
     build_difftool_command,
     build_image_difftool_command,
     diff_entry_sort_key,
-    is_raster_image_entry,
+    is_image_entry,
     numstat_for_paths,
     run_image_score,
 )
@@ -43,7 +46,7 @@ from .git_gd import (
 def _delta_text(entry: "DiffEntry") -> str:
     if entry.status in ("A", "D"):
         return entry.status
-    if is_raster_image_entry(entry):
+    if is_image_entry(entry):
         if entry.rgb_score is not None and entry.alpha_score is not None:
             return f"rgb {entry.rgb_score:.1f} a {entry.alpha_score:.1f}"
         if entry.image_score_error is not None:
@@ -233,7 +236,7 @@ class DeltaDelegate(QStyledItemDelegate):
             painter.restore()
             return
 
-        if is_raster_image_entry(entry):
+        if is_image_entry(entry):
             painter.setPen(option.palette.color(option.palette.ColorRole.Text))
             painter.drawText(
                 rect,
@@ -353,7 +356,7 @@ class DiffTable(QTableView):
         # Keep the two file kinds visually distinct after either result batch
         # resorts its group.  Drawing on the viewport spans every table column.
         for row, entry in enumerate(self.model().entries):
-            if is_raster_image_entry(entry):
+            if is_image_entry(entry):
                 line_y = self.visualRect(self.model().index(row, 0)).top()
                 if line_y >= 0:
                     painter = QPainter(self.viewport())
@@ -394,6 +397,12 @@ class DiffWindow(QWidget):
         self.table.setModel(self.model)
         self.table.setItemDelegateForColumn(1, DeltaDelegate(self.table))
         self.table.clicked.connect(self._handle_click)
+        self.table.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.table.customContextMenuRequested.connect(
+            self._show_context_menu
+        )
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
@@ -448,7 +457,7 @@ class DiffWindow(QWidget):
         image_entries = [
             entry
             for entry in self.model.entries
-            if is_raster_image_entry(entry)
+            if is_image_entry(entry)
             and entry.status not in ("A", "D")
         ]
         self.remaining_image_scores = len(image_entries)
@@ -482,6 +491,42 @@ class DiffWindow(QWidget):
     def _handle_click(self, index: QModelIndex):
         if index.isValid():
             self.open_row(index.row())
+
+    def _show_context_menu(self, position):
+        # Only a vector image in the image section offers a text review.
+        index = self.table.indexAt(position)
+        if not index.isValid():
+            return
+        entry = self.model.entries[index.row()]
+        if not is_image_entry(entry) or not any(
+            Path(path).suffix.lower() in VECTOR_IMAGE_SUFFIXES
+            for path in entry.diff_paths
+        ):
+            return
+        menu = QMenu(self.table)
+        action = menu.addAction("Move to text difference")
+        if menu.exec(self.table.viewport().mapToGlobal(position)) is action:
+            self.move_to_text(entry)
+
+    # also used by: tests/test_git_gd_qt.py.
+    def move_to_text(self, entry: "DiffEntry"):
+        """Review a vector image as text: re-sort it, then fill its stats."""
+        entry.as_text = True
+        entry.added = entry.deleted = -1
+        entry.rgb_score = entry.alpha_score = None
+        entry.image_score_error = None
+        self.model.layoutAboutToBeChanged.emit()
+        self.model.entries.sort(key=diff_entry_sort_key)
+        self.model.layoutChanged.emit()
+        # dataclass equality could match a twin entry; select by identity
+        self.table.selectRow(next(
+            row for row, candidate in enumerate(self.model.entries)
+            if candidate is entry
+        ))
+        worker = TextStatsWorker(self.diff_args, [entry])
+        worker.signals.finished.connect(self.results_finished)
+        self.workers.append(worker)
+        self.score_pool.start(worker)
 
     def results_finished(self, result, second, third, category):
         current_index = self.table.currentIndex()
@@ -569,7 +614,7 @@ class DiffWindow(QWidget):
         entry = self.model.entries[row]
         self.model.mark_seen(row)
 
-        if is_raster_image_entry(entry):
+        if is_image_entry(entry):
             cmd = build_image_difftool_command(self.diff_args, entry)
         else:
             cmd = build_difftool_command(

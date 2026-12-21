@@ -8,7 +8,7 @@ import sys
 
 from .git_gd import (
     diff_entry_sort_key,
-    is_raster_image_entry,
+    is_image_entry,
     numstat_for_paths,
 )
 
@@ -21,8 +21,8 @@ def launch_review(name, diff_args, entries):
     # {{{ collect text statistics without invoking image helpers
     text_entries = []
     for entry in entries:
-        if is_raster_image_entry(entry) or any(
-            Path(path).suffix.lower() in {".svg", ".ico", ".avif", ".heic"}
+        if is_image_entry(entry) or any(
+            Path(path).suffix.lower() in {".ico", ".avif", ".heic"}
             for path in entry.diff_paths
         ):
             continue

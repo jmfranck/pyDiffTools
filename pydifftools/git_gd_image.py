@@ -6,14 +6,16 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 from PIL import Image, ImageOps
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -64,7 +66,10 @@ class ComparisonImages:
 
 
 def load_image(path: str | os.PathLike[str]) -> Image.Image | None:
-    """Load one Git difftool side, treating its empty sentinel as missing."""
+    """Load one Git difftool side, treating its empty sentinel as missing.
+
+    SVG and PDF sides are rasterized first, so gd compares them like PNGs.
+    """
 
     image_path = Path(path)
     if (
@@ -74,6 +79,50 @@ def load_image(path: str | os.PathLike[str]) -> Image.Image | None:
     ):
         return None
 
+    suffix = image_path.suffix.lower()
+    if suffix == ".pdf":
+        # {{{ rasterize every PDF page at 96 dpi, stacked top to bottom
+        from PySide6.QtPdf import QPdfDocument
+
+        document = QPdfDocument()
+        if document.load(str(image_path)) != QPdfDocument.Error.None_:
+            raise ValueError(f"cannot read PDF {image_path}")
+        pages = []
+        for page in range(document.pageCount()):
+            size = document.pagePointSize(page) * 96 / 72
+            rendered = document.render(
+                page, QSize(round(size.width()), round(size.height())),
+            ).convertToFormat(QImage.Format.Format_RGBA8888)
+            pages.append(Image.frombytes(
+                "RGBA", (rendered.width(), rendered.height()),
+                bytes(rendered.constBits()), "raw", "RGBA",
+                rendered.bytesPerLine(),
+            ))
+        if not pages:
+            raise ValueError(f"PDF {image_path} has no pages")
+        stacked = Image.new(
+            "RGB",
+            (max(page.width for page in pages),
+             sum(page.height for page in pages)),
+            OPAQUE_WHITE,
+        )
+        top = 0
+        for page in pages:
+            stacked.paste(page, (0, top), page)
+            top += page.height
+        return stacked
+        # }}}
+    if suffix == ".svg":
+        # {{{ rasterize the SVG to a temporary PNG with Inkscape
+        with tempfile.TemporaryDirectory() as directory:
+            png = Path(directory) / "image.png"
+            subprocess.run(
+                ["inkscape", "--export-type=png",
+                 f"--export-filename={png}", str(image_path)],
+                check=True, capture_output=True,
+            )
+            return load_image(png)
+        # }}}
     with Image.open(image_path) as opened:
         opened.seek(0)
         oriented = ImageOps.exif_transpose(opened)

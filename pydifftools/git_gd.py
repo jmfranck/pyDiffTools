@@ -40,6 +40,10 @@ RASTER_IMAGE_SUFFIXES = frozenset(
         ".webp",
     }
 )
+# Vector images are rasterized to a temporary PNG by git_gd_image, then
+# compared like a raster image unless the user moves them to the text
+# section (DiffEntry.as_text).
+VECTOR_IMAGE_SUFFIXES = frozenset({".pdf", ".svg"})
 
 
 @dataclass
@@ -54,6 +58,8 @@ class DiffEntry:
     rgb_score: float | None = None
     alpha_score: float | None = None
     image_score_error: str | None = None
+    # set when the user moves a vector image to the text section
+    as_text: bool = False
 
     @property
     def total(self) -> int:
@@ -227,11 +233,16 @@ def configured_difftool_command(tool_name: str = DIFFTOOL_NAME) -> str | None:
     return tool_cmd.stdout.strip() or None
 
 
-def is_raster_image_entry(entry: DiffEntry) -> bool:
-    """Return whether every path represented by *entry* is a raster image."""
+def is_image_entry(entry: DiffEntry) -> bool:
+    """Return whether *entry* belongs in the image section.
 
-    return all(
-        Path(path).suffix.lower() in RASTER_IMAGE_SUFFIXES
+    Every path must be a raster or vector image, and a vector image that
+    the user moved to the text section no longer counts.
+    """
+
+    return not entry.as_text and all(
+        Path(path).suffix.lower()
+        in RASTER_IMAGE_SUFFIXES | VECTOR_IMAGE_SUFFIXES
         for path in entry.diff_paths
     )
 
@@ -399,7 +410,7 @@ def build_entries(argv: Sequence[str]):
     # }}}
     entries = changed_entries(diff_args, pathspec)
     for entry in entries:
-        if is_raster_image_entry(entry):
+        if is_image_entry(entry):
             entry.added = entry.deleted = None
         elif entry.status not in ("A", "D"):
             # -1 marks text statistics that will be filled by the Qt worker.
@@ -412,10 +423,10 @@ def build_entries(argv: Sequence[str]):
 def diff_entry_sort_key(entry: DiffEntry):
     """Keep text, image, and other binary entries in useful groups."""
 
-    group = 1 if is_raster_image_entry(entry) else 0
+    group = 1 if is_image_entry(entry) else 0
     if entry.status in ("A", "D"):
         return (group, 0, entry.path)
-    if is_raster_image_entry(entry):
+    if is_image_entry(entry):
         score = entry.rgb_score if entry.rgb_score is not None else -1.0
         return (group, 1, -score, entry.path)
     if entry.added == -1 and entry.deleted == -1:
