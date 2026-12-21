@@ -9,6 +9,7 @@ import time
 from threading import Thread
 import subprocess
 import re
+import shlex
 import nbformat
 import difflib
 import shutil
@@ -682,23 +683,26 @@ def mfs(line, file, within_moves=False):
     if not try_existing_listener():
         if not source.endswith(".md") or not os.path.isfile(source):
             raise RuntimeError(f"No preview is listening for {source}.")
-        pid = os.fork()
-        if pid == 0:
-            try:
-                cpb(source)
-            finally:
-                os._exit(0)
-        # Wait up to 20 seconds so the child can bring up the listener,
-        # then resend the forward-search text.
-        for _ in range(80):
-            if try_existing_listener():
-                return
-            time.sleep(0.25)
-        else:
-            raise RuntimeError(
-                "Started cpb automatically, but no acknowledged forward "
-                "search endpoint came up within 20 seconds."
-            )
+        # {{{ tell the user to start cpb rather than starting it here
+        message = (
+            f"cpb isn't running for {source}.\n\n"
+            f"Start it with:\n    pydifft cpb {shlex.quote(source)}"
+        )
+        script = """
+import sys
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+app = QApplication(sys.argv[:1])
+QMessageBox.information(None, "pydifft mfs", sys.argv[1])
+"""
+        # Detach the window so the editor that ran mfs is not blocked.
+        subprocess.Popen(
+            [sys.executable, "-c", script, message],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        raise SystemExit(message)
+        # }}}
 
 
 @register_command("Convert xml to xlsx")

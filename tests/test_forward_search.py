@@ -185,43 +185,35 @@ def test_mfs_refuses_to_fork_for_unhealthy_existing_service(
         assert not thread.is_alive()
 
 
-def test_mfs_autostarts_once_only_when_both_ports_refuse(
+def test_mfs_asks_user_to_start_cpb_when_both_ports_refuse(
     monkeypatch, tmp_path
 ):
     (tmp_path / "notes.md").write_text("alpha\nneedle\nomega\n")
-    cpb_address = available_address()
-    qmdb_address = available_address()
-    listener = {}
-    fork_calls = []
-
-    def fake_fork():
-        fork_calls.append(True)
-        server, stop_event, search_queue, thread = start_listener(cpb_address)
-        listener.update(
-            server=server,
-            stop_event=stop_event,
-            search_queue=search_queue,
-            thread=thread,
-        )
-        return 123
-
-    monkeypatch.setattr(command_line, "FORWARD_SEARCH_PORT", cpb_address[1])
     monkeypatch.setattr(
-        command_line, "QMDB_FORWARD_SEARCH_PORT", qmdb_address[1]
+        command_line, "FORWARD_SEARCH_PORT", available_address()[1]
     )
-    monkeypatch.setattr(command_line.os, "fork", fake_fork)
+    monkeypatch.setattr(
+        command_line, "QMDB_FORWARD_SEARCH_PORT", available_address()[1]
+    )
+    monkeypatch.setattr(
+        command_line.os,
+        "fork",
+        lambda: pytest.fail("mfs must not start cpb itself"),
+    )
+    popups = []
+    monkeypatch.setattr(
+        command_line.subprocess, "Popen",
+        lambda args, **kwargs: popups.append((args, kwargs)),
+    )
     monkeypatch.chdir(tmp_path)
-    try:
+    with pytest.raises(SystemExit, match="cpb isn't running"):
         command_line.mfs(2, "notes.md")
-        assert fork_calls == [True]
-        assert json.loads(listener["search_queue"].get(timeout=1))["line"] == 2
-    finally:
-        if listener:
-            stop_listener(
-                listener["server"],
-                listener["stop_event"],
-                listener["thread"],
-            )
+    ((args, kwargs),) = popups
+    assert "QMessageBox.information" in args[2]
+    assert str(tmp_path / "notes.md") in args[3]
+    assert "pydifft cpb" in args[3]
+    # The editor that ran mfs must not wait for the window.
+    assert kwargs["start_new_session"]
 
 
 class FakeHttpServer:
