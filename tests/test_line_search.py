@@ -39,6 +39,27 @@ def test_source_line_markers_stay_outside_multiline_html_tags(tmp_path):
     assert re.sub(nonce + r"\d+X", "", marked) == original
 
 
+@pytest.mark.skipif(not shutil.which("pandoc"), reason="requires Pandoc")
+def test_multiline_figure_preserves_image_attributes(tmp_path):
+    source = tmp_path / "figure.md"
+    draft = (
+        "![A multiline caption.\n"
+        "](figure.png){#fig:sample width=3.25in height=2in}\n"
+    )
+    source.write_text(draft)
+    marked, nonce = mark_source_lines(draft, source)
+    output = tmp_path / "figure.html"
+    output.write_text(subprocess.check_output(
+        ["pandoc", "-s", "-t", "html", "--wrap=none"],
+        input=marked, text=True,
+    ))
+    extract_source_lines(output, nonce, source)
+
+    image = html.fromstring(output.read_text()).xpath("//figure/img")[0]
+    assert image.get("src") == "figure.png"
+    assert image.get("style") == "width:3.25in;height:2in"
+
+
 def test_line_map_strips_rendered_prefixes(tmp_path):
     if not shutil.which("pandoc"):
         pytest.skip("pandoc is unavailable")

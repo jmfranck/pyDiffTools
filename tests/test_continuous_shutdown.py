@@ -420,6 +420,9 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path, cached):
     )
     monkeypatch.setattr(continuous, "zotero_notice", lambda: None)
     source = tmp_path / "content.md"
+    (tmp_path / "diagram.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"/>'
+    )
     (tmp_path / "acronyms.yaml").write_text(
         "acronyms: {rm: {short: RM, long: Reverse Micelle}}\n"
     )
@@ -427,8 +430,8 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path, cached):
         "---\nacronyms-file: acronyms.yaml\n---\n\n"
         "# Preview smoke test\n\nMapped RM prose on the first line\n"
         "with more preview prose on the second line.\n\nFormula $x$.\n\n"
-        '![Caption.](<diagram> "Literal <tag>")'
-        "{#fig:smoke}\n"
+        "![Caption.\n"
+        '](<diagram.svg> "Literal <tag>"){#fig:smoke width=3.25in}\n'
     )
     mathjax = tmp_path / "MathJax-3.1.2/es5/tex-mml-chtml.js"
     if cached:
@@ -477,6 +480,10 @@ def test_cpb_cli_loads_the_preview_in_chrome(monkeypatch, tmp_path, cached):
                 "return !!document.getElementById('fig:smoke')"
                 " && !!document.getElementById('pydifft-source-jump-config');"
             )
+            assert preview.execute_script(
+                "return document.getElementById('fig:smoke')."
+                "querySelector('img').getBoundingClientRect().width;"
+            ) == 312
             assert preview.execute_script(
                 "return [...document.scripts].filter(s => "
                 "/mathjax/i.test(s.src)).map(s => s.src);"

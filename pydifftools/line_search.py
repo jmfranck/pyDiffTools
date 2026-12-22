@@ -48,7 +48,8 @@ def mark_source_lines(staged, source):
     exclude_markdown_tables(lines, markable)
     syntax = markdown_syntax(staged)
     protected = sorted(
-        syntax.comments + syntax.div_fences + syntax.inline_wrap_spans(staged)
+        syntax.comments + syntax.div_fences + syntax.image_targets
+        + syntax.inline_wrap_spans(staged)
     )
     offsets = [0, *accumulate(map(len, lines))]
     fence = None
