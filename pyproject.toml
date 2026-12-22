@@ -41,6 +41,7 @@ packages = [
 
 [tool.setuptools.package-data]
 pydifftools = [
+    "arxiv_template/*",
     "completions/git-mergein",
     "diff-doc.js",
     "line_search.js",

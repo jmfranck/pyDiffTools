@@ -1,0 +1,15 @@
+\hassitrue
+\newcommand{\papertitle}{$title$}
+\hypersetup{pdftitle={$title-meta$},pdfauthor={$author-meta$}}
+\newcommand{\paperauthors}{%
+$for(author)$
+  \author{$author$}%
+$endfor$
+}
+\newcommand{\paperabstract}{%
+  \begin{abstract}
+  $abstract$
+  \end{abstract}
+}
+%% RM_ESR MANUSCRIPT
+$body$

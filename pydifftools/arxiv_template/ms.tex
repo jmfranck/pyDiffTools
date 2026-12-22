@@ -1,0 +1,520 @@
+\newif\ifarxiv
+\newif\ifhassi
+\arxivtrue
+\hassifalse
+\ifarxiv%(
+\RequirePackage{snapshot}
+\documentclass[
+    reprint,
+    superscriptaddress,
+    amsmath,amssymb,
+    aps,
+    pra,
+    floatfix,nofootinbib,
+]{revtex4-2}
+\setcitestyle{super}
+\renewcommand{\doi}[1]{\href{http://doi.org/#1}{doi:#1}}
+\else%)(
+\documentclass[journal=jacsat,suppinfo,bookmarksdepth=subparagraph]{achemso}
+\newcommand{\doi}[1]{\href{http://doi.org/#1}{doi:#1}}
+\fi%)
+\newif\ifshowlabels
+\showlabelsfalse
+\newif\iffigdraft
+\figdraftfalse
+%\figdrafttrue
+%\usepackage{syntonly}
+% {{{ conditionals for edit mode vs. not
+\newif\ifgentoc
+\newif\ifeditmode
+%\editmodetrue
+\editmodefalse
+\gentocfalse
+\newif\ifshowparagraphinline
+%\showparagraphinlinetrue
+\showparagraphinlinefalse
+\ifeditmode\else
+\showparagraphinlinefalse
+\fi
+% }}}
+% {{{ alphabetical package import
+\ifarxiv%(
+\usepackage[sectionbib]{bibunits}
+\defaultbibliographystyle{new}
+\defaultbibliography{references}
+\else%)(
+\fi%)
+\usepackage{booktabs}
+\usepackage{layouts}% for printinunitsof and plrntlen
+\usepackage[acronyms]{glossaries}
+\usepackage[procnames]{listings}
+\usepackage{pygments} %pygmentize -S default -f latex > pygments.sty, and add usepackage{fancyvrb} to top
+\usepackage{amsfonts}
+\usepackage{blindtext}
+\let\oldblindtext\blindtext
+\renewcommand{\blindtext}{\textcolor{gray}{\oldblindtext}}
+\usepackage{cmap}% so that I can copy and paste -- in word, use <C-H>, then replace ^p with space -- also allows ligatures to be searched
+\usepackage{lmodern}
+\usepackage{datetime}
+\usepackage{environ}
+\usepackage{etoolbox}
+\usepackage[utf8]{inputenc}
+\DeclareUnicodeCharacter{03BD}{\ensuremath{\nu}}%$\nu$}
+\DeclareUnicodeCharacter{2212}{--}%$\nu$}
+\DeclareUnicodeCharacter{03BC}{\ensuremath{\mu}}%$\mu$}
+\DeclareUnicodeCharacter{03B2}{\ensuremath{\beta}}%$\nu$}
+\DeclareUnicodeCharacter{03B1}{\ensuremath{\alpha}}%$\nu$}
+\DeclareUnicodeCharacter{00B0}{\ensuremath{^\circ}}%$\nu$}
+\DeclareUnicodeCharacter{00B1}{\ensuremath{\pm}}%$\nu$}
+\DeclareUnicodeCharacter{2192}{\ensuremath{\rightarrow}}%$\nu$}
+\DeclareUnicodeCharacter{03C3}{\ensuremath{\sigma}}%$\sigma$}
+\DeclareUnicodeCharacter{03A4}{T}
+\DeclareUnicodeCharacter{03C4}{\ensuremath{\tau}}%$\sigma$}
+\DeclareUnicodeCharacter{2009}{ }%$\nu$}
+\DeclareUnicodeCharacter{2080}{\ensuremath{_0}}
+\DeclareUnicodeCharacter{2082}{\ensuremath{_2}}% ₂
+\DeclareUnicodeCharacter{2084}{\ensuremath{_4}}
+\DeclareUnicodeCharacter{2610}{\ensuremath{\Box}}%☐
+\DeclareUnicodeCharacter{1F449}{\ensuremath{\rightarrow}} % pointing finger
+\DeclareUnicodeCharacter{1F448}{\ensuremath{\leftarrow}} % pointing finger
+\iffigdraft
+    \usepackage[draft]{graphicx}
+\else
+    \usepackage{graphicx}
+\fi
+\usepackage{hyphenat}
+\usepackage{ifxetex}
+\usepackage{mathrsfs}% script fonts mathscr
+% {{{ pull required defs from personal sty files
+\usepackage{calc}
+\newcommand{\nts}[1]{{\color{red}#1}}
+\newcommand{\ie}{\textit{i.e.\@}\xspace}
+\newcommand{\vs}{\textit{vs.\@}\xspace}
+\newcommand{\eg}{\textit{e.g.\@}\xspace}
+\newcommand{\etc}{\textit{etc.\@}\xspace}
+\newcommand{\etal}{\textit{et.~al.\@}\xspace}
+\newcommand{\via}{\textit{via}\xspace}
+\def\us{\texorpdfstring{\ensuremath{\;\mbox{\textmu s}}}{us}\xspace}
+% }}}
+\newcommand\pdfcommentG[1]{%
+\pdfcomment[author=general,color=yellow]{#1}
+}
+\newcommand\pdfcommentMV[1]{%
+\pdfcomment[author=John Franck,color=orange]{#1}
+}
+\newcommand\pdfcommentJF[1]{%
+\pdfcomment[author=John Franck,color=blue]{#1}
+}
+\newcommand\pdfcommentLater[1]{%
+\pdfcomment[author=John Franck,color=gray]{#1}
+}
+\newcommand\pdfcommentAB[1]{%
+\pdfcomment[author=Alec Beaton,color=red]{#1}
+}
+\newcommand\pdfcommentAG[1]{%
+\pdfcomment[author=Alex Guinness,color=orange]{#1}
+}
+\ifeditmode%(
+\usepackage{pdfcomment}
+\newcommand{\sepcomment}{\\ \vspace*{3ex}}
+\else%)(
+\newcommand{\pdfcomment}[2][]{}
+\newcommand{\sepcomment}{}
+\fi%)
+% {{{ hyperlink setup
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, pdfstartview={FitV 0}, linkcolor=linkcolor, citecolor=dbluecolor, urlcolor=dgreencolor, bookmarksdepth=subparagraph}% hyperref for pdf -- no idea what half these are, but the bookmarksdepth is to include down to subparagraph
+\usepackage{bookmark}
+%\ifeditmode \else%(
+%    %\renewcommand{\myred}[1]{}
+%    \hypersetup{hidelinks}% so nothing shows up in color
+%\fi%)
+% }}}
+\usepackage{sidecap}
+\usepackage{soul}
+\usepackage{textcomp}% among other things, gives \textmu and \textperthousand
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{xspace}
+\usepackage{multirow}
+% {{{ 
+\usepackage{array}% enables >{\displaystyle}, etc., as well as *2, etc.
+% http://mirrors.concertpass.com/tex-archive/macros/latex/required/tools/array.pdf
+\newcolumntype{R}{>{\vspace{2ex}\displaystyle}{r}}
+\newcolumntype{L}{>{\displaystyle}{l}}
+% }}}
+% }}}
+% {{{ define colors
+\definecolor{SUgrey}{HTML}{6F777D}
+\definecolor{SUorange}{HTML}{D44500}
+\definecolor{dbluecolor}{rgb}{.01,.02,0.29}
+\definecolor{dgraycolor}{rgb}{0.50,0.50,0.50}
+\definecolor{dgreencolor}{rgb}{0.0,0.4,0}
+\definecolor{linkcolor}{cmyk}{0,0.7,0.5,0.5}
+% }}}
+%{{{ listings code
+\lstset{
+language=python,
+basicstyle=\footnotesize\ttfamily\renewcommand{\baselinestretch}{0.7},
+stringstyle=\color{dgreencolor},
+showstringspaces=false,
+alsoletter={1234567890},
+otherkeywords={\ , \}, \{},
+keywordstyle=\color{blue},
+emph={access,and,as,break,class,continue,def,del,elif,else,%
+except,exec,finally,for,from,global,if,import,in,is,%
+lambda,not,or,pass,print,raise,return,try,while,assert},
+emphstyle=\color{dbluecolor}\bfseries,
+emph={[2]self},
+emphstyle=[2]\color{gray},
+emph={[4]ArithmeticError,AssertionError,AttributeError,BaseException,%
+DeprecationWarning,EOFError,Ellipsis,EnvironmentError,Exception,%
+False,FloatingPointError,FutureWarning,GeneratorExit,IOError,%
+ImportError,ImportWarning,IndentationError,IndexError,KeyError,%
+KeyboardInterrupt,LookupError,MemoryError,NameError,None,%
+NotImplemented,NotImplementedError,OSError,OverflowError,%
+PendingDeprecationWarning,ReferenceError,RuntimeError,RuntimeWarning,%
+StandardError,StopIteration,SyntaxError,SyntaxWarning,SystemError,%
+SystemExit,TabError,True,TypeError,UnboundLocalError,UnicodeDecodeError,%
+UnicodeEncodeError,UnicodeError,UnicodeTranslateError,UnicodeWarning,%
+UserWarning,ValueError,Warning,ZeroDivisionError,abs,all,any,apply,%
+basestring,bool,buffer,callable,chr,classmethod,cmp,coerce,compile,%
+complex,copyright,credits,delattr,dict,dir,divmod,enumerate,eval,%
+execfile,exit,file,filter,float,frozenset,getattr,globals,hasattr,%
+hash,help,hex,id,input,int,intern,isinstance,issubclass,iter,len,%
+license,list,locals,long,map,max,min,object,oct,open,ord,pow,property,%
+quit,range,raw_input,reduce,reload,repr,reversed,round,set,setattr,%
+slice,sorted,staticmethod,str,sum,super,tuple,type,unichr,unicode,%
+vars,xrange,zip},
+emphstyle=[4]\color{purple},
+upquote=true,
+morecomment=[s][\color{dgraycolor}]{"""}{"""},
+commentstyle=\color{dgraycolor}\slshape,
+%literate={>>>}{\textbf{\textcolor{darkred}{>{>}>}}}3%
+extendedchars=true,
+literate={>>>}{\textbf{\textcolor{red}{>{>}>}}}3%
+         {...}{{\textcolor{gray}{...}}}3%
+         {ν}{$\nu$}1%
+         {→}{$\rightarrow$}1%
+         {±}{$\pm$}1,
+procnamekeys={def,class},
+procnamestyle=\color{dredcolor},
+%framexleftmargin=1mm, framextopmargin=1mm, frame=shadowbox,
+xleftmargin=\parindent,frame=shadowbox,
+numbers=left,
+numberstyle={\fontsize{5pt}{5pt}\ttfamily\noncopynumber},
+rulesepcolor=\color{dgraycolor},
+mathescape=true,
+columns=flexible,
+}
+% {{{ supposed to prevent copying of line numbers -- from
+% http://tex.stackexchange.com/questions/122256/only-select-code-without-line-numbers
+\usepackage{accsupp}    
+\newcommand{\noncopynumber}[1]{%
+    \BeginAccSupp{method=escape,ActualText={}}%
+    #1%
+    \EndAccSupp{}%
+}
+% }}}
+%}}}
+
+\setcounter{tocdepth}{9}
+\setcounter{secnumdepth}{5}% toc to subparagraph
+\usepackage[compact]{titlesec}
+\ifshowparagraphinline%(
+\titleformat{\paragraph}[runin]{\color{gray}\normalfont\bfseries\footnotesize}{}{3pt}{\hspace{0.75em}\ul{\footnotesize\thesubsection\theparagraph)\;}}[:]%\titleformat{command}[shape (eg. runin)]{format}{label}{sep}{before}[after]
+\else%)(
+\renewcommand{\paragraph}[1]{\par\phantomsection\addcontentsline{toc}{paragraph}{#1}}
+\fi%)
+% {{{ line numbers -- REMOVE is directive for latexdiff?
+%REMOVE \usepackage{lineno}
+%REMOVE \setlength\linenumbersep{0.1cm}
+%REMOVE \renewcommand\linenumberfont{\ttfamily\tiny\color{red}}
+\makeatletter
+\@ifundefined{linelabel}{%
+\newcommand{\linelabel}[1]{}}{}
+\makeatother
+% }}}
+% {{{ glossaries
+\renewcommand{\glossarysection}[2][]{}
+\IfFileExists{acronyms.tex}{\makeglossaries\input{acronyms}}{}
+% }}}
+% {{{ change section formatting
+\renewcommand{\thesection}{\Roman{section}}
+\renewcommand{\thesubsection}{\thesection.\arabic{subsection}}
+\renewcommand{\thesubsubsection}{\thesubsection.\Alph{subsubsection}}
+% {{{ fix references
+\makeatletter
+% remove main.aux for this to set in
+\renewcommand{\p@subsection}{}
+\renewcommand{\p@subsubsection}{}
+\makeatother
+% }}}
+% }}}
+%\renewcommand*{\thesubsection}{\alph{subsection}}
+% Alter some LaTeX defaults for better treatment of figures:
+% See p.105 of "TeX Unbound" for suggested values.
+% See pp. 199-200 of Lamport's "LaTeX" book for details.
+%   General parameters, for ALL pages:
+\renewcommand{\topfraction}{0.9}    % max fraction of floats at top
+\renewcommand{\bottomfraction}{0.8} % max fraction of floats at bottom
+%    %   Parameters for TEXT pages (not float pages):
+%    \setcounter{topnumber}{2}
+%    \setcounter{bottomnumber}{2}
+%    \setcounter{totalnumber}{4}     % 2 may work better
+%    \setcounter{dbltopnumber}{2}    % for 2-column pages
+%    \renewcommand{\dbltopfraction}{0.9} % fit big float above 2-col. text
+%    \renewcommand{\textfraction}{0.07}  % allow minimal text w. figs
+%    %   Parameters for FLOAT pages (not text pages):
+%    \renewcommand{\floatpagefraction}{0.7}  % require fuller float pages
+%    % N.B.: floatpagefraction MUST be less than topfraction !!
+%    \renewcommand{\dblfloatpagefraction}{0.7}   % require fuller float pages
+\renewcommand{\textfraction}{0.05}% require very little text on the page with a float
+% {{{ create subfigure counter, since all existing
+%     options suck
+\newcounter{subfigure}[figure]
+\newcounter{subfigurenonumber}
+\newcounter{tempfigure}
+\setcounter{subfigure}{0}
+\setcounter{subfigurenonumber}{0}
+\setcounter{tempfigure}{0}
+\renewcommand\thesubfigure{% if used above captions,
+% ends up needing to be one ahead of the current
+% figure counter
+\arabic{tempfigure}\alph{subfigure}}
+\renewcommand\thesubfigurenonumber{(\alph{subfigurenonumber})}% wrapping with textbf causes problems
+\newcommand{\subfig}[2]{%
+    \setcounter{tempfigure}{\value{figure}}%
+    \addtocounter{tempfigure}{1}%
+    \refstepcounter{subfigure}%
+    \setcounter{subfigurenonumber}{\value{subfigure}}%
+    \expandafter\edef\csname ref#2\endcsname{\thesubfigurenonumber}
+    %\expandafter\edef\csname ref#2\endcsname{nothing}
+    \label{#1}%
+    }
+% }}}
+\newcommand{\titleblock}{% {{{ title info
+\newcommand\SUaffil{\affiliation{Department of Chemistry, Syracuse University, Syracuse, NY 13210, USA}}
+%\newcommand\chemaffil{\affiliation{Department of Chemistry and Chemical Biology, Cornell University, Ithaca, New York 14853, USA}}
+\author{Romana Shathy}
+\author{John M. Franck}
+\SUaffil
+\email{jmfranck@syr.edu}
+\title{Exchange and Microviscosity of Dynamic Nanocompartments}
+\date{Not for Final Submission Purposes: \today, \currenttime}
+\date{\today}
+}% }}}
+% {{{ cref
+\newif\ifpoormancref
+\poormancreffalse
+\ifpoormancref
+\usepackage[poorman]{cleveref}
+% then sed -f filename.sed filename.tex > newname.tex
+\else
+\usepackage{cleveref}%for cref
+\fi
+\crefname{equation}{Eq.}{Eqs.}
+\crefname{table}{Table}{Tables}
+\crefname{figure}{Fig.}{Figs.}
+\crefname{section}{Sec.}{Sec.}
+\crefname{subfigure}{Fig.}{Figs.}
+\crefname{lstlisting}{listing}{listings}
+\Crefname{lstlisting}{Listing}{Listings}
+\newcommand{\crefrangeconjunction}{--}
+% }}}
+\usepackage{xr}
+\makeatletter
+\newcommand{\importlabels}[1]{%
+  \@ifpackagelater{xr}{2024/12/21}
+    {\externaldocument[][nocite]{#1}}{\externaldocument{#1}}%
+  % REVTeX supplies its own page labels in each standalone job.
+  \csundef{r@FirstPage}%
+  \csundef{r@FirstPage@cref}%
+  \csundef{r@LastPage}%
+  \csundef{r@LastPage@cref}%
+}
+\makeatother
+\ifdefined\RMESRSeparatePaper
+  \importlabels{suppinfo}
+\fi
+\ifdefined\RMESRSeparateSupplement
+  \importlabels{paper}
+\fi
+\ifshowlabels
+% {{{ refcheck
+\usepackage{refcheck}
+%%% Infrastructure    
+\makeatletter
+\newcommand{\refcheckize}[1]{%
+  \expandafter\let\csname @@\string#1\endcsname#1%
+  \expandafter\DeclareRobustCommand\csname relax\string#1\endcsname[1]{%
+    \csname @@\string#1\endcsname{##1}\wrtusdrf{##1}}%
+  \expandafter\let\expandafter#1\csname relax\string#1\endcsname
+}
+% {{{ this part rotates the label and scales it down
+\def\@setmarginlbl{%
+    \if@show@ref
+        \if@labelled
+            \set@fbox@par
+            \if@unsdlbl
+                \makebox[0pt][l]{\zero@height{$\,$\rotatebox{90}{\scalebox{0.6}{\mark@size
+                {\bfseries\upshape?}\underline{\last@lbl}{k\bfseries\upshape?}}}}}%
+            \else
+                \makebox[0pt][l]{\zero@height{$\,$\rotatebox{90}{\scalebox{0.6}{\fbox{{\mark@size\last@lbl}}}}}}%
+            \fi
+        \else
+            \if@show@unl@bld
+                \makebox[0pt][l]{\zero@height{$\,$\rotatebox{90}{\scalebox{0.6}{\unl@bld@mark}}}}%
+            \fi\fi
+        \fi
+        \global\@labelledfalse
+    }
+\def\@setnmmarginlbl{%
+    \if@show@ref
+        \set@fbox@par
+        \if@unsdlbl
+            \hbox to \textwidth{\makebox[0pt][r]{\rotatebox{90}{\scalebox{0.6}{\mark@size{\bfseries
+                            \upshape?}$\langle$\last@lbl$\rangle${\bfseries
+            \upshape?}}}$\,$}\hfill}%
+        \else
+            \hbox to \textwidth{\makebox[0pt][r]{\rotatebox{90}{\scalebox{0.6}{\mark@size$\langle$%
+            \last@lbl$\rangle$}}$\,$}\hfill}%
+        \fi
+    \fi
+    \global\@labelledfalse
+}
+\def\@bibitem@proceed@#1{%
+    \@ifundefined{cit@#1}{\@warning@rc@{Unused bibitem `#1'}%
+        \if@show@cite
+            \gdef\@biblabel{\makebox[0pt][r]{\zero@height{\rotatebox{90}{\scalebox{0.6}{{\mark@size{\bfseries\upshape?}}%
+                \underline{\@verbatim@{#1}}{\mark@size{\bfseries\upshape?}}}}$\,$}}%
+            \@@@biblabel@@}%
+        \fi
+    }{%
+        \if@show@cite
+            \set@fbox@par
+            \gdef\@biblabel{\makebox[0pt][r]{\zero@height{\rotatebox{90}{\scalebox{0.6}{\fbox{TESTTESTTEST\@verbatim@{#1}}}}$\,$}}\@@@biblabel@@}%
+        \fi
+}}%
+% }}}
+\makeatother
+%%%
+%%% Now we add the reference commands we want refcheck to be aware of
+\refcheckize{\cref}
+\refcheckize{\Cref}
+% }}}
+\fi
+\providecommand{\lt}{<}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\setkeys{Gin}{width=\linewidth,height=\textheight,keepaspectratio}
+\providecommand{\pandocbounded}[1]{#1}
+\input{content-frontmatter}
+\ifdefined\RMESRSeparatePaper
+  \hassifalse
+\fi
+
+% {{{ Keep independent bibliography labels and allow a single arXiv .bbl.
+\makeatletter
+% Older graphicx releases can ignore Pandoc's accessible image descriptions.
+\@ifundefined{KV@Gin@alt}{\define@key{Gin}{alt}{}}{}
+\ifarxiv
+\renewcommand{\@bibunitname}{\jobname-bu\the\@bibunitauxcnt}
+% Use the unit in natbib's label keys and hyperlink destinations.
+\AtBeginEnvironment{bibunit}{%
+  \def\@extra@b@citeb{-\@bibunitname}%
+  \let\@extra@binfo\@extra@b@citeb
+}
+\patchcmd{\NAT@bibsetnum}{LastBibItem}{LastBibItem-\@bibunitname}{}{}
+\patchcmd{\endthebibliography}{LastBibItem}{LastBibItem-\@bibunitname}{}{}
+\newcommand{\arxivbibunit}{\the\@bibunitauxcnt}
+\newcommand{\paperbibliography}{\putbib}
+\IfFileExists{\jobname.bbl}{%
+  % REVTeX would otherwise read the combined .bbl again for bibliography notes.
+  \let\auto@bib@innerbib\@empty
+  \renewcommand{\paperbibliography}{\@startbibunitorrelax\input{\jobname.bbl}}%
+}{}
+\fi
+\makeatother
+% }}}
+
+\begin{document}
+\counterwithin{lstlisting}{section}% https://tex.stackexchange.com/questions/238840/how-to-number-listings-by-section-number
+% {{{ latexdiff directives?
+%REMOVE \let\oldalignstart=\align
+%REMOVE \let\oldalignend=\endalign
+%REMOVE \let\oldequationstart=\equation
+%REMOVE \let\oldequationend=\endequation
+%REMOVE \let\oldeqnarraystart=\eqnarray
+%REMOVE \let\oldeqnarrayend=\endeqnarray
+%REMOVE \let\oldintertext=\intertext
+%REMOVE \renewenvironment{align}{\endlinenumbers\oldalignstart}{\oldalignend\linenumbers}
+%REMOVE \renewenvironment{equation}{\endlinenumbers\oldequationstart}{\oldequationend\linenumbers}
+%REMOVE \renewenvironment{eqnarray}{\endlinenumbers\oldeqnarraystart}{\oldeqnarrayend\linenumbers}
+%REMOVE \renewcommand{\intertext}[1]{\oldintertext{\begin{linenumbers}#1\end{linenumbers}}}
+%REMOVE \diffexpl
+%REMOVE 
+%REMOVE \begin{linenumbers}
+% }}}
+\newlength\myfigwidth
+\setlength{\myfigwidth}{3.5in}
+\paperauthors
+\date{\today}
+\ifdefined\RMESRSeparateSupplement
+  \title{Supporting Information for:\\ \papertitle}
+  \maketitle
+\else
+  \title{\papertitle}
+  \paperabstract
+  \glsresetall
+  \ifarxiv\begin{bibunit}\fi
+  \maketitle
+  \ifarxiv\glsresetall\fi
+  \input{content}
+  \ifarxiv
+    \paperbibliography
+    \end{bibunit}
+  \else
+    \bibliography{references}
+  \fi
+\fi
+\ifhassi
+\ifarxiv%(
+\ifdefined\RMESRSeparateSupplement\else
+\clearpage
+\onecolumngrid
+\begin{center}
+\textbf{\large Supporting Information for:\\
+\papertitle}
+\end{center}
+\twocolumngrid
+\fi
+\setcounter{equation}{0}
+\setcounter{figure}{0}
+\setcounter{table}{0}
+\setcounter{section}{0}
+\setcounter{page}{1}
+% {{{ Prefix supplemental numbers and keep PDF destinations unique.
+\renewcommand{\theequation}{S\arabic{equation}}
+\renewcommand{\thefigure}{S\arabic{figure}}
+\renewcommand{\thetable}{S\arabic{table}}
+\renewcommand\thesubfigure{S\arabic{tempfigure}\alph{subfigure}}
+\renewcommand{\thesection}{S\arabic{section}}
+\renewcommand{\thepage}{S\arabic{page}}
+\renewcommand{\theHequation}{supp.\arabic{equation}}
+\renewcommand{\theHfigure}{supp.\arabic{figure}}
+\renewcommand{\theHtable}{supp.\arabic{table}}
+\renewcommand{\theHsection}{supp.\arabic{section}}
+\renewcommand{\bibnumfmt}[1]{[S#1]}
+\renewcommand{\citenumfont}[1]{S#1}
+\glsresetall
+\newcommand{\maincref}[1]{\cref{#1} (main text)}
+% }}}
+\begin{bibunit}
+\input{supp_content}
+\paperbibliography
+\end{bibunit}
+\fi%)
+\fi
+%REMOVE \end{linenumbers}
+\end{document}
+

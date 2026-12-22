@@ -12,18 +12,28 @@ The scripts are accessed with the command ``pydifft``
 
 included are (listed in order of fun/utility):
 
-- ``pydifft arxiv main.tex`` builds the Markdown manuscript with its project
-  ``build_pdf.sh`` and packages the combined submission as
-  ``<project>_forarxiv.tgz`` in the manuscript directory. It recognizes headings such as
-  *Supporting Information*, *Supporting Info*, and *Supplementary Materials*.
-  The manuscript and supplement are separate TeX inputs in the archive.
-  If a compiled master bibliography is available, the archive ships its
-  ``.bbl`` and leaves the BibTeX inputs in the project.
-  ``--separate`` also produces the two PDFs in
-  ``<project>_forarxiv-separate/`` using the master's existing flags and
-  cross-reference setup. The build runs in a temporary copy. Use ``--source``
-  to select a draft other than ``content.md``. Projects with an existing
-  ``build_arxiv.sh`` can use ``pydifft arxiv arxiv/main.tex``.
+- ``pydifft arxiv content.md`` builds a combined REVTeX PDF and the arXiv
+  source ZIP as ``<project>_forarxiv.*`` in the manuscript directory. Run
+  ``pydifft arxiv`` from the manuscript directory to use ``content.md`` by
+  default. The command runs Pandoc, pdfLaTeX, and BibTeX in a temporary directory. It uses a
+  local ``ms.tex`` or ``main.tex`` when available and otherwise supplies the
+  bundled ``ms.tex``. You can copy the generated ``ms.tex`` next to your
+  Markdown, edit it, and commit it as your project's master. A successful build
+  packages the master, manuscript and Supporting Information inputs, and the
+  compiled bibliography. If TeX packages are missing, the command still makes
+  a source recovery ZIP with the BibTeX inputs and prints a suggestion for
+  compiling it locally.
+
+  For manual journal builds with the supplied master, extract the ZIP and
+  save two copies of the master. Add ``\def\RMESRSeparatePaper{}`` at the top
+  of ``paper.tex`` and ``\def\RMESRSeparateSupplement{}`` at the top of
+  ``suppinfo.tex``. Copy the project's BibTeX database and style into the build
+  directory. Run pdfLaTeX on both, run BibTeX on the cited bibliography
+  units (``paper-bu1`` and ``suppinfo-bu1``), then run pdfLaTeX on both again
+  until their cross-references settle. The job names let each PDF read the
+  other's labels. ``--separate`` also builds these PDFs alongside the combined
+  submission. You can still pass a prebuilt ``.tex`` file with its snapshot
+  ``.dep`` file for packaging.
 
 - `pydifft cpb <filename.md>` ("continuous pandoc build")
   This continuously monitors
