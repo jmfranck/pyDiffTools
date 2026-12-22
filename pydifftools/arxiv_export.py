@@ -93,7 +93,7 @@ def arxiv(master, separate=False, source=None):
     if (separate or explicit_source) and not build:
         raise ValueError("--separate and --source need a Markdown driver")
     name = project.name + "_forarxiv"
-    output = project.parent / name
+    output = project / name
 
     with tempfile.TemporaryDirectory(prefix="pydifft-arxiv-") as tmp:
         temporary = Path(tmp)
@@ -109,6 +109,7 @@ def arxiv(master, separate=False, source=None):
             work = temporary / "work"
             shutil.copytree(project, work, ignore=shutil.ignore_patterns(
                 ".*", "__pycache__", "*-separate", "pdf-figures",
+                name, name + ".pdf",
                 "*.aux", "*.bbl", "*.blg", "*.dep", "*.fls", "*.log", "*.out",
                 "*.pdf.orig", "*.zip", "*.tgz", "*.mp4", "*.h5", "*.hdf5",
             ))
@@ -181,14 +182,22 @@ def arxiv(master, separate=False, source=None):
             if source.is_file() and not master.with_suffix(".dep").is_file():
                 raise ValueError(f"No manuscript build driver for {master}")
             copy_image_files(master, submission, output_master="ms.tex")
+        # Keep the compiled bibliography in the upload. A source-only
+        # recovery export can still include the inputs needed to run BibTeX.
+        if any((submission / filename).is_file() for filename in (
+            master.with_suffix(".bbl").name, "ms.bbl",
+        )):
+            for path in submission.rglob("*"):
+                if path.is_file() and path.suffix.lower() in {".bib", ".bst"}:
+                    path.unlink()
         with tarfile.open(temporary / (name + ".tgz"), "w:gz") as archive:
             archive.add(submission, arcname=name)
         shutil.copytree(submission, output, dirs_exist_ok=True)
-        shutil.copy2(temporary / (name + ".tgz"), project.parent)
-        print(project.parent / (name + ".tgz"))
+        shutil.copy2(temporary / (name + ".tgz"), project)
+        print(project / (name + ".tgz"))
         if build:
-            shutil.copy2(combined, project.parent / (name + ".pdf"))
-            print(project.parent / (name + ".pdf"))
+            shutil.copy2(combined, project / (name + ".pdf"))
+            print(project / (name + ".pdf"))
             if separate:
                 separate_dir = output.with_name(name + "-separate")
                 separate_dir.mkdir(exist_ok=True)

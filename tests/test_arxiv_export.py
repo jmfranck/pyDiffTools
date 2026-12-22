@@ -49,7 +49,7 @@ def test_arxiv_build_preserves_the_master(tmp_path, monkeypatch):
     assert Path("main.tex").read_text() == master
     assert not Path("supp_content.tex").exists()
     name = "my.paper_forarxiv"
-    with tarfile.open(tmp_path / (name + ".tgz")) as archive:
+    with tarfile.open(project / (name + ".tgz")) as archive:
         expected = {
             "main.tex": master, "content.tex": "main body\n",
             "supp_content.tex": "supplement body\n",
@@ -58,8 +58,8 @@ def test_arxiv_build_preserves_the_master(tmp_path, monkeypatch):
             member = archive.extractfile(f"{name}/{filename}")
             assert member.read().decode() == content
         assert f"{name}/main.aux" not in archive.getnames()
-    assert (tmp_path / (name + ".pdf")).is_file()
-    separate = tmp_path / (name + "-separate")
+    assert (project / (name + ".pdf")).is_file()
+    separate = project / (name + "-separate")
     assert {path.name for path in separate.iterdir()} == {
         "paper.pdf", "suppinfo.pdf",
     }
@@ -70,14 +70,21 @@ def test_arxiv_packages_a_prebuilt_tex_master(tmp_path, monkeypatch):
     project.mkdir()
     monkeypatch.chdir(project)
     Path("test.tex").write_text(r"\RequirePackage{snapshot}")
-    Path("test.dep").write_text("*{file}{body}\n*{package}{local}\n")
+    Path("test.dep").write_text(
+        "*{file}{body}\n*{package}{local}\n*{file}{test.bbl}\n"
+        "*{file}{references.bib}\n*{file}{new.bst}\n"
+    )
+    Path("test.bbl").write_text("% Compiled bibliography\n")
+    Path("references.bib").write_text("% Raw bibliography\n")
+    Path("new.bst").write_text("% Bibliography style\n")
     Path("body.tex").write_text("Main body\n")
     Path("local.sty").write_text("% Local style\n")
     main(["arxiv", "test.tex"])
-    with tarfile.open(tmp_path / "existing_forarxiv.tgz") as archive:
+    with tarfile.open(project / "existing_forarxiv.tgz") as archive:
         assert set(archive.getnames()) == {
             "existing_forarxiv", "existing_forarxiv/ms.tex",
             "existing_forarxiv/body.tex", "existing_forarxiv/local.sty",
+            "existing_forarxiv/ms.bbl",
         }
 
 
@@ -117,7 +124,7 @@ def test_arxiv_converts_svg_figures_with_inkscape(tmp_path, monkeypatch):
     log = (tmp_path / "inkscape.log").read_text().splitlines()
     assert len(log) == 1 and log[0].endswith("Figures/scheme.pdf")
     name = "svg.paper_forarxiv"
-    with tarfile.open(tmp_path / (name + ".tgz")) as archive:
+    with tarfile.open(project / (name + ".tgz")) as archive:
         assert set(archive.getnames()) == {
             name, f"{name}/Figures", f"{name}/Figures/scheme.pdf",
             f"{name}/main.tex",
